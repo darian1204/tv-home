@@ -23,16 +23,14 @@ final class TileView extends View {
     private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF r = new RectF();
 
+    static int pad() {
+        return px(8);
+    }
+
     TileView(Context c, AppEntry e) {
         super(c);
         this.e = e;
         final int rad = px(24);
-        setOutlineProvider(new ViewOutlineProvider() {
-            @Override
-            public void getOutline(View v, Outline o) {
-                o.setRoundRect(0, 0, v.getWidth(), v.getHeight(), rad);
-            }
-        });
     }
 
     void setFocusRing(boolean f) {
@@ -44,7 +42,9 @@ final class TileView extends View {
 
     @Override
     protected void onDraw(Canvas c) {
-        float w = getWidth(), h = getHeight(), rad = px(24);
+        int pd = pad();
+        float w = getWidth() - 2 * pd, h = getHeight() - 2 * pd, rad = px(24);
+        c.translate(pd, pd);
         r.set(0, 0, w, h);
         p.setStyle(Paint.Style.FILL);
         p.setColor(e.bg);
@@ -55,12 +55,12 @@ final class TileView extends View {
             c.drawBitmap(e.icon, (w - e.icon.getWidth()) / 2f, (h - e.icon.getHeight()) / 2f, p);
         }
         if (focus) {
-            float s = Math.max(1f, px(2));
+            float o = px(4);
             p.setStyle(Paint.Style.STROKE);
-            p.setStrokeWidth(s);
+            p.setStrokeWidth(Math.max(1f, px(2)));
             p.setColor(0xFFFFFFFF);
-            r.set(s / 2, s / 2, w - s / 2, h - s / 2);
-            c.drawRoundRect(r, rad - s / 2, rad - s / 2, p);
+            r.set(-o, -o, w + o, h + o);
+            c.drawRoundRect(r, rad + o, rad + o, p);
         }
     }
 }
@@ -153,17 +153,15 @@ final class CardView extends View {
     private final Path clip = new Path();
     private Shader fill, shade;
 
+    static int pad() {
+        return px(8);
+    }
+
     CardView(Context c) {
         super(c);
         tp.setTypeface(Ui.REGULAR);
         tp.setTextSize(px(20));
         tp.setColor(0xFFFFFFFF);
-        setOutlineProvider(new ViewOutlineProvider() {
-            @Override
-            public void getOutline(View v, Outline o) {
-                o.setRoundRect(0, 0, v.getWidth(), v.getHeight(), px(20));
-            }
-        });
     }
 
     void set(int mode, int accent, int bg, Bitmap icon, String title, float progress) {
@@ -192,7 +190,9 @@ final class CardView extends View {
 
     @Override
     protected void onDraw(Canvas c) {
-        float w = getWidth(), h = getHeight(), rad = px(20);
+        int pd = pad();
+        float w = getWidth() - 2 * pd, h = getHeight() - 2 * pd, rad = px(20);
+        c.translate(pd, pd);
         r.set(0, 0, w, h);
         clip.reset();
         clip.addRoundRect(r, rad, rad, Path.Direction.CW);
@@ -202,6 +202,7 @@ final class CardView extends View {
             // linear-gradient(135deg, accent cc, bg 75%)
             int a = (accent & 0x00FFFFFF) | 0xCC000000;
             int b = mode == LIBRARY ? 0xFF2A3F7A : (bgc | 0xFF000000);
+            if (mode == BANNER) a = b; // banner: fondo liso del color del banner, sin degradado
             fill = new LinearGradient(0, 0, w, h, new int[]{a, b, b}, new float[]{0f, 0.75f, 1f},
                     Shader.TileMode.CLAMP);
         }
@@ -253,12 +254,12 @@ final class CardView extends View {
         }
         c.restore();
         if (focus) {
-            float s = Math.max(1f, px(2));
+            float o = px(4);
             p.setStyle(Paint.Style.STROKE);
-            p.setStrokeWidth(s);
+            p.setStrokeWidth(Math.max(1f, px(2)));
             p.setColor(0xFFFFFFFF);
-            r.set(s / 2, s / 2, w - s / 2, h - s / 2);
-            c.drawRoundRect(r, rad - s / 2, rad - s / 2, p);
+            r.set(-o, -o, w + o, h + o);
+            c.drawRoundRect(r, rad + o, rad + o, p);
         }
     }
 }

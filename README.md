@@ -38,11 +38,10 @@ adb shell settings put secure screensaver_components com.android.dreams.basic/.C
 ## Permisos
 
 ```
-adb shell appops set com.darian.tvhome GET_USAGE_STATS allow      # "Hace 2 h" bajo el nombre
-adb shell pm grant com.darian.tvhome com.android.providers.tv.permission.READ_EPG_DATA   # continuar viendo / sugerencias
+adb shell appops set com.darian.tvhome GET_USAGE_STATS allow      # "Hace 2 h" y "Lo que usas a esta hora"
 ```
 
-Sin estos permisos el launcher funciona igual: solo oculta esos datos. Filtra el log con `adb logcat -s TvHome` para ver qué devolvió cada consulta de `TvContract`.
+Sin este permiso el launcher funciona igual: solo oculta esos datos. Log: `adb logcat -s TvHome`.
 
 ## Orden y apps ocultas (`files/config.json`)
 

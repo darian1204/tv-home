@@ -58,6 +58,10 @@ final class AppRepository {
         iconPx = Ui.px(168 * 0.44f);
     }
 
+    void clear() {
+        cache.clear();
+    }
+
     private List<ResolveInfo> query() {
         Intent i = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LEANBACK_LAUNCHER);
         return pm.queryIntentActivities(i, 0);

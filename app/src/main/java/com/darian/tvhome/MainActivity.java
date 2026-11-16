@@ -58,17 +58,18 @@ public class MainActivity extends Activity {
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService bg = Executors.newSingleThreadExecutor();
     private boolean destroyed;
+    private String lastPkg;
 
     // datos
     private AppRepository repo;
     private List<AppEntry> apps = new ArrayList<>();
     private List<AppEntry> allApps = new ArrayList<>();
     private String appsSig = "";
-    private TvFeed feed = new TvFeed();
+    private Habits habits = new Habits();
     private Weather weather;
     private boolean weatherBusy;
     private Map<String, Long> usage = new HashMap<>();
-    private final LruCache<String, Bitmap> banners = new LruCache<>(5);
+    private final LruCache<String, Bitmap> banners = new LruCache<>(3);
 
     // vistas
     private FrameLayout root, row, panel;
@@ -81,7 +82,7 @@ public class MainActivity extends Activity {
     private CardView card;
     private FrameLayout sugList;
     private final List<SugRow> sugRows = new ArrayList<>();
-    private final List<TvFeed.Item> sugItems = new ArrayList<>();
+    private final List<AppEntry> sugItems = new ArrayList<>();
     private final List<String> sugTitles = new ArrayList<>();
 
     // estado
@@ -176,27 +177,28 @@ public class MainActivity extends Activity {
         row = new FrameLayout(this);
         row.setClipChildren(false);
         row.setClipToPadding(false);
-        root.addView(row, lp(px(1232), px(170), px(48), px(80)));
+        int rp = TileView.pad();
+        root.addView(row, lp(px(1232) + rp, px(170) + 2 * rp, px(48) - rp, px(80) - rp));
         label = text(24, Ui.LIGHT, 0xFFFFFFFF);
         sub = text(15, Ui.REGULAR, 0x99FFFFFF);
-        row.addView(label, lp(px(520), px(30), 0, px(122)));
-        row.addView(sub, lp(px(520), px(20), 0, px(154)));
+        row.addView(label, lp(px(520), px(30), rp, px(122) + rp));
+        row.addView(sub, lp(px(520), px(20), rp, px(154) + rp));
 
         // panel
         panel = new FrameLayout(this);
         panel.setClipChildren(false);
         panel.setClipToPadding(false);
-        root.addView(panel, lp(px(576 + 32 + 560), px(324), px(48), px(290)));
+        root.addView(panel, lp(px(576 + 32 + 560) + rp, px(324) + 2 * rp, px(48) - rp, px(290) - rp));
         card = new CardView(this);
-        panel.addView(card, lp(px(576), px(324), 0, 0));
+        panel.addView(card, lp(px(576) + 2 * rp, px(324) + 2 * rp, 0, 0));
         sugHeader = text(13, Ui.MEDIUM, 0x8CFFFFFF);
         sugHeader.setText("SUGERENCIAS");
         sugHeader.setLetterSpacing(0.06f);
         sugHeader.setGravity(Gravity.CENTER_VERTICAL);
-        panel.addView(sugHeader, lp(px(500), px(24), px(576 + 32 + 20), 0));
+        panel.addView(sugHeader, lp(px(500), px(24), px(576 + 32 + 20) + rp, rp));
         sugList = new FrameLayout(this);
         sugList.setClipChildren(false);
-        panel.addView(sugList, lp(px(560), px(300), px(576 + 32), px(24)));
+        panel.addView(sugList, lp(px(560), px(300), px(576 + 32) + rp, px(24) + rp));
     }
 
     private void buildTiles() {
@@ -206,7 +208,7 @@ public class MainActivity extends Activity {
             TileView t = new TileView(this, apps.get(i));
             t.setPivotX(0);
             t.setPivotY(0);
-            row.addView(t, i, lp(px(BIG), px(BIG), 0, 0));
+            row.addView(t, i, lp(px(BIG) + 2 * TileView.pad(), px(BIG) + 2 * TileView.pad(), 0, 0));
             tiles[i] = t;
         }
     }
@@ -218,7 +220,7 @@ public class MainActivity extends Activity {
             try {
                 AppRepository.Result r = repo.load();
                 handler.post(() -> {
-                    if (destroyed) return;
+                    if (destroyed || root == null) return;
                     if (r.signature.equals(appsSig) && !apps.isEmpty()) return;
                     appsSig = r.signature;
                     onApps(r);
@@ -230,7 +232,7 @@ public class MainActivity extends Activity {
     }
 
     private void onApps(AppRepository.Result r) {
-        String cur = idx < apps.size() ? apps.get(idx).pkg : null;
+        String cur = idx < apps.size() ? apps.get(idx).pkg : lastPkg;
         apps = r.row;
         allApps = r.all;
         idx = 0;
@@ -245,18 +247,16 @@ public class MainActivity extends Activity {
         tint.setColor(apps.get(idx).accent);
     }
 
-    private void loadFeed() {
+    private void loadUsage() {
+        if (habits.builtAt > 0 && System.currentTimeMillis() - habits.builtAt < 10 * 60_000L) return;
         bg.execute(() -> {
-            TvFeed f = TvFeed.load(getContentResolver());
+            Habits hb = Habits.compute(this);
             handler.post(() -> {
                 if (destroyed) return;
-                feed = f;
+                habits = hb;
                 refreshPanel();
             });
         });
-    }
-
-    private void loadUsage() {
         bg.execute(() -> {
             Map<String, Long> m = new HashMap<>();
             try {
@@ -351,19 +351,21 @@ public class MainActivity extends Activity {
         int n = tiles.length;
         if (n == 0) return;
         float off = Math.max(0, idx - 1) * STEP;
+        float pd = TileView.pad();
         for (int j = 0; j < n; j++) {
             float x = j * STEP + (j > idx ? EXTRA : 0) - off;
             float s = j == idx ? 1f : W / BIG;
             float a = x < -W ? 0f : 1f;
-            float z = j == idx && zone == ZROW ? px(12) : 0f;
+            float z = 0f;
             TileView t = tiles[j];
             t.setFocusRing(j == idx && zone == ZROW);
             t.animate().cancel();
             if (anim) {
-                t.animate().translationX(px(x)).scaleX(s).scaleY(s).alpha(a).translationZ(z)
+                t.animate().translationX(px(x) - pd * s + pd).translationY(-pd * s + pd).scaleX(s).scaleY(s).alpha(a).translationZ(z)
                         .setDuration(dur()).setInterpolator(Ui.EASE).start();
             } else {
-                t.setTranslationX(px(x));
+                t.setTranslationX(px(x) - pd * s + pd);
+                t.setTranslationY(-pd * s + pd);
                 t.setScaleX(s);
                 t.setScaleY(s);
                 t.setAlpha(a);
@@ -401,7 +403,7 @@ public class MainActivity extends Activity {
         boolean cf = zone == ZPANEL && pidx == 0;
         card.setFocusState(cf);
         card.animate().cancel();
-        card.animate().translationZ(cf ? px(12) : 0f).setDuration(120).start();
+        card.animate().translationZ(0f).setDuration(120).start();
         for (int j = 0; j < sugRows.size(); j++) {
             sugRows.get(j).setFocusState(zone == ZPANEL && pidx == j + 1);
         }
@@ -438,12 +440,8 @@ public class MainActivity extends Activity {
         label.setText(a.label);
         sub.setText(subFor(a));
 
-        TvFeed.Item cw = a.pkg.isEmpty() ? null : feed.watchNext.get(a.pkg);
         if (a.library) {
             card.set(CardView.LIBRARY, a.accent, a.bg, null, "", -1f);
-        } else if (cw != null && cw.title != null) {
-            String t = cw.sub != null ? cw.title + " · " + cw.sub : cw.title;
-            card.set(CardView.CONTINUE, a.accent, a.bg, a.icon, t, cw.progress);
         } else {
             card.set(CardView.BANNER, a.accent, a.bg, a.icon, "", -1f);
             Bitmap cached = banners.get(a.pkg);
@@ -466,19 +464,19 @@ public class MainActivity extends Activity {
         sugRows.clear();
         sugItems.clear();
         sugTitles.clear();
-        if (WEATHER_PKG.equals(a.pkg)) {
-            if (weather != null) {
-                for (String[] f : weather.forecast) {
-                    addSug(f[0], f[1], null);
-                }
-            }
-        } else if (!a.library) {
-            List<TvFeed.Item> l = feed.previews.get(a.pkg);
-            if (l != null) {
-                for (TvFeed.Item it : l) {
-                    if (sugRows.size() >= 5) break;
-                    addSug(it.title, it.sub, it);
-                }
+        boolean clima = WEATHER_PKG.equals(a.pkg);
+        sugHeader.setText(clima ? "PRONÓSTICO" : "LO QUE USAS A ESTA HORA");
+        if (clima) {
+            if (weather != null) for (String[] f : weather.forecast) addSug(f[0], f[1], null);
+        } else {
+            for (String p : habits.order) {
+                if (sugRows.size() >= 4) break;
+                if (p.equals(a.pkg)) continue;
+                AppEntry t = null;
+                for (AppEntry x : allApps) if (x.pkg.equals(p)) t = x;
+                if (t == null || AppRepository.ALWAYS_HIDDEN.contains(p)
+                        || java.util.Arrays.asList(AppRepository.DEFAULT_HIDDEN).contains(p)) continue;
+                addSug(t.label, habits.meta.get(p), t);
             }
         }
         boolean has = !sugRows.isEmpty();
@@ -488,7 +486,7 @@ public class MainActivity extends Activity {
         layoutFocus();
     }
 
-    private void addSug(String title, String meta, TvFeed.Item it) {
+    private void addSug(String title, String meta, AppEntry it) {
         SugRow r = new SugRow(this, title, meta);
         int i = sugRows.size();
         sugList.addView(r, lp(px(560), px(52), 0, i * px(58)));
@@ -629,14 +627,11 @@ public class MainActivity extends Activity {
                 openLibrary();
                 return;
             }
-            TvFeed.Item cw = feed.watchNext.get(a.pkg);
-            if (cw != null && cw.intentUri != null) launchUri(cw.intentUri, a);
-            else launch(a);
+            launch(a);
         } else {
             int i = pidx - 1;
-            TvFeed.Item it = i < sugItems.size() ? sugItems.get(i) : null;
-            if (it != null && it.intentUri != null) launchUri(it.intentUri, a);
-            else launch(a);
+            AppEntry t = i < sugItems.size() ? sugItems.get(i) : null;
+            launch(t != null ? t : a);
         }
     }
 
@@ -762,7 +757,7 @@ public class MainActivity extends Activity {
         int n = inpList.size();
         inpView = new FrameLayout(this);
         GradientDrawable g = new GradientDrawable();
-        g.setColor(0xF2102E70);
+        g.setColor(0xFA102E70);
         g.setCornerRadius(px(20));
         inpView.setBackground(g);
         inpView.setElevation(px(16));
@@ -775,7 +770,7 @@ public class MainActivity extends Activity {
             inpView.addView(r, lp(px(296), px(52), px(12), px(12) + i * px(58)));
             inpRows.add(r);
         }
-        root.addView(inpView, lp(px(320), px(24) + n * px(58) - px(6), px(48), px(72)));
+        root.addView(inpView, lp(px(320), px(24) + n * px(58) - px(6), px(48), px(100)));
         inpView.setAlpha(0f);
         inpView.animate().alpha(1f).setDuration(120).start();
         focusInput();
@@ -815,7 +810,7 @@ public class MainActivity extends Activity {
         libIdx = 0;
         libScroll = 0;
         libView = new FrameLayout(this);
-        libView.setBackground(new ColorDrawable(0xEB061A48));
+        libView.setBackground(new ColorDrawable(0xF5061A48));
         TextView title = text(24, Ui.LIGHT, 0xFFFFFFFF);
         title.setText("Biblioteca");
         libView.addView(title, lp(px(400), px(32), px(48), px(30)));
@@ -831,7 +826,7 @@ public class MainActivity extends Activity {
             float base = W / BIG;
             t.setScaleX(base);
             t.setScaleY(base);
-            libContent.addView(t, lp(px(BIG), px(BIG), cx - px(BIG) / 2, cy - px(BIG) / 2));
+            libContent.addView(t, lp(px(BIG) + 2 * TileView.pad(), px(BIG) + 2 * TileView.pad(), cx - px(BIG) / 2 - TileView.pad(), cy - px(BIG) / 2 - TileView.pad()));
             libTiles.add(t);
             TextView l = text(14, Ui.REGULAR, 0xCCFFFFFF);
             l.setGravity(Gravity.CENTER);
@@ -897,11 +892,46 @@ public class MainActivity extends Activity {
         overlay = OV_NONE;
     }
 
+    /** Suelta vistas, bitmaps y cachés al pasar a segundo plano (se reconstruye en onStart). */
+    private void tearDown() {
+        handler.removeCallbacks(swapRun);
+        closeOverlays();
+        if (idx < apps.size()) lastPkg = apps.get(idx).pkg;
+        setContentView(new View(this));
+        root = null;
+        waves = null;
+        tint = null;
+        row = null;
+        panel = null;
+        card = null;
+        sugList = null;
+        status = null;
+        tiles = new TileView[0];
+        sugRows.clear();
+        sugItems.clear();
+        apps = new ArrayList<>();
+        allApps = new ArrayList<>();
+        appsSig = "";
+        banners.evictAll();
+        bg.execute(() -> repo.clear());
+        handler.postDelayed(() -> Runtime.getRuntime().gc(), 600);
+    }
+
+    @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (level >= TRIM_MEMORY_UI_HIDDEN) banners.evictAll();
+    }
+
     // --------------------------------------------------------- ciclo de vida
 
     @Override
     protected void onNewIntent(Intent i) {
         super.onNewIntent(i);
+        if (root == null) {
+            zone = ZROW;
+            return;
+        }
         closeOverlays();
         if (zone != ZROW) {
             zone = ZROW;
@@ -912,6 +942,13 @@ public class MainActivity extends Activity {
     @Override
     protected void onStart() {
         super.onStart();
+        if (root == null) {
+            buildUi();
+            setContentView(root);
+            updateClock();
+            reloadApps();
+        }
+        loadUsage();
         if (!receiverOn) {
             IntentFilter pf = new IntentFilter();
             pf.addAction(Intent.ACTION_PACKAGE_ADDED);
@@ -930,23 +967,23 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        if (root == null) return;
         waves.start();
         updateClock();
         reloadApps();
-        loadFeed();
-        loadUsage();
         maybeFetchWeather();
     }
 
     @Override
     protected void onPause() {
-        waves.stop();
+        if (waves != null) waves.stop();
         super.onPause();
     }
 
     @Override
     protected void onStop() {
-        waves.stop();
+        if (waves != null) waves.stop();
+        tearDown();
         if (receiverOn) {
             unregisterReceiver(receiver);
             receiverOn = false;
