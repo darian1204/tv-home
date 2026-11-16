@@ -980,6 +980,16 @@ public class MainActivity extends Activity {
         super.onPause();
     }
 
+    /** true cuando abrimos otra app: al pasar a segundo plano cerramos el proceso para no ocupar RAM. */
+    private boolean exitOnStop;
+
+    @Override
+    public void startActivity(Intent intent) {
+        String target = intent.getComponent() != null ? intent.getComponent().getPackageName() : intent.getPackage();
+        if (target == null || !target.equals(getPackageName())) exitOnStop = true;
+        super.startActivity(intent);
+    }
+
     @Override
     protected void onStop() {
         if (waves != null) waves.stop();
@@ -989,6 +999,11 @@ public class MainActivity extends Activity {
             receiverOn = false;
         }
         super.onStop();
+        if (exitOnStop && !isChangingConfigurations()) {
+            exitOnStop = false;
+            // Cerrar el proceso un momento después; el Home se vuelve a crear (~1.3 s) al regresar.
+            handler.postDelayed(() -> android.os.Process.killProcess(android.os.Process.myPid()), 400);
+        }
     }
 
     @Override
