@@ -11,6 +11,7 @@ import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
+import android.media.AudioManager;
 import android.media.tv.TvContract;
 import android.media.tv.TvInputInfo;
 import android.media.tv.TvInputManager;
@@ -545,7 +546,28 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** Estado del foco; si cambia al mover, suena el clic de navegación del sistema (como el launcher anterior). */
+    private long focusKey() {
+        return ((long) overlay << 56) ^ ((long) zone << 48) ^ ((long) idx << 36) ^ ((long) fidx << 30)
+                ^ ((long) cidx << 24) ^ ((long) libIdx << 12) ^ ((long) inpIdx << 6) ^ optIdx;
+    }
+
+    private AudioManager audio;
+
     private void move(int code) {
+        long before = focusKey();
+        moveInner(code);
+        if (focusKey() != before) {
+            if (audio == null) audio = (AudioManager) getSystemService(AUDIO_SERVICE);
+            int fx = code == KeyEvent.KEYCODE_DPAD_LEFT ? AudioManager.FX_FOCUS_NAVIGATION_LEFT
+                    : code == KeyEvent.KEYCODE_DPAD_RIGHT ? AudioManager.FX_FOCUS_NAVIGATION_RIGHT
+                    : code == KeyEvent.KEYCODE_DPAD_UP ? AudioManager.FX_FOCUS_NAVIGATION_UP
+                    : AudioManager.FX_FOCUS_NAVIGATION_DOWN;
+            audio.playSoundEffect(fx); // respeta "Sonidos del sistema" en Ajustes
+        }
+    }
+
+    private void moveInner(int code) {
         if (overlay == OV_LIB) {
             moveLib(code);
             return;
