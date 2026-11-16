@@ -1,16 +1,14 @@
 package com.darian.tvhome;
 
 import android.app.Activity;
-import android.app.AppOpsManager;
-import android.app.usage.UsageStats;
-import android.app.usage.UsageStatsManager;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.SharedPreferences;
+import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
-import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.media.tv.TvContract;
@@ -21,35 +19,37 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
-import android.util.LruCache;
+import android.text.TextUtils;
 import android.util.Log;
+import android.util.LruCache;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
-import android.view.ViewGroup;
 import android.widget.FrameLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Date;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 import static com.darian.tvhome.Ui.px;
 
-/** Home propio: fila de apps, barra superior, tarjeta y sugerencias. */
+/** Home estilo PS4: carrusel de apps, barra superior, vista previa de hábitos y panel de opciones. */
 public class MainActivity extends Activity {
     static final String TAG = "TvHome";
-    static final int ZROW = 0, ZTOP = 1, ZPANEL = 2;
-    static final int OV_NONE = 0, OV_LIB = 1, OV_INPUTS = 2;
-    static final float W = 112, GAP = 4, STEP = W + GAP, BIG = 168, EXTRA = BIG - W;
+    static final int ZCAR = 0, ZTOP = 1, ZCHIP = 2;
+    static final int OV_NONE = 0, OV_LIB = 1, OV_INPUTS = 2, OV_OPT = 3;
+    // geometría del carrusel (canvas 1280x720)
+    static final float AX = 136, AY = 153, ACT = 179, IDLE = 120, IDLE_Y = 212, IDLE_X0 = 330, PITCH = 129;
+    static final float ICON = 43, ICON_PITCH = 78, BAR_B_Y = 36, BAR_A_Y = 93, BAR_B_SCALE = 27f / 43f;
+    static final float PREV_Y = 387, CHIP_W = 240, CHIP_H = 64, CHIP_PITCH = 253;
     static final int FN_COUNT = 4;
     static final String[] FN_NAMES = {"Entradas", "Wi-Fi", "Ajustes", "Protector"};
     static final int[] FN_ICONS = {Icons.INPUT, Icons.WIFI, Icons.GEAR, Icons.POWER};
@@ -58,45 +58,47 @@ public class MainActivity extends Activity {
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService bg = Executors.newSingleThreadExecutor();
     private boolean destroyed;
-    private String lastPkg;
+    private SharedPreferences prefs;
 
     // datos
     private AppRepository repo;
     private List<AppEntry> apps = new ArrayList<>();
     private List<AppEntry> allApps = new ArrayList<>();
-    private String appsSig = "";
+    private String appsSig = "", lastPkg;
     private Habits habits = new Habits();
     private Weather weather;
-    private boolean weatherBusy;
-    private Map<String, Long> usage = new HashMap<>();
-    private final LruCache<String, Bitmap> banners = new LruCache<>(3);
+    private boolean weatherBusy, focusFirst = true;
+    private final LruCache<String, Bitmap> heroCache = new LruCache<>(6);
 
     // vistas
-    private FrameLayout root, row, panel;
+    private FrameLayout root, bar, car, preview, chipsBox;
     private WaveView waves;
-    private TintView tint;
+    private HeroView hero;
+    private FocusRing ring;
     private TileView[] tiles = new TileView[0];
-    private TextView label, sub, fnLabel, sugHeader;
-    private FnButton[] fns = new FnButton[FN_COUNT];
+    private TextView title, fnLabel, header;
+    private ActionBar actionBar;
+    private FooterView footer;
     private StatusView status;
-    private CardView card;
-    private FrameLayout sugList;
-    private final List<SugRow> sugRows = new ArrayList<>();
-    private final List<AppEntry> sugItems = new ArrayList<>();
-    private final List<String> sugTitles = new ArrayList<>();
+    private final FnButton[] fns = new FnButton[FN_COUNT];
+    private final List<ChipView> chipViews = new ArrayList<>();
+    private final List<String[]> chipData = new ArrayList<>(); // {nombre, meta}
+    private final List<AppEntry> chipApps = new ArrayList<>();
 
     // estado
-    private int idx = 0, zone = ZROW, fidx = 0, pidx = 0, overlay = OV_NONE;
+    private int idx = 0, zone = ZCAR, fidx = 0, cidx = 0, overlay = OV_NONE;
     private boolean fast, longHandled;
 
     // overlays
-    private FrameLayout libView, libContent, inpView;
+    private FrameLayout libView, libContent, inpView, optView;
     private final List<TileView> libTiles = new ArrayList<>();
     private List<AppEntry> libApps = new ArrayList<>();
     private int libIdx, libScroll;
-    private final List<SugRow> inpRows = new ArrayList<>();
+    private final List<OptRow> inpRows = new ArrayList<>(), optRows = new ArrayList<>();
     private final List<TvInputInfo> inpList = new ArrayList<>();
-    private int inpIdx;
+    private final List<Integer> optIds = new ArrayList<>();
+    private int inpIdx, optIdx;
+    private AppEntry optApp;
 
     private final BroadcastReceiver receiver = new BroadcastReceiver() {
         @Override
@@ -113,20 +115,20 @@ public class MainActivity extends Activity {
     };
     private boolean receiverOn;
 
-    private final Runnable swapRun = new Runnable() {
+    private final Runnable settleRun = new Runnable() {
         @Override
         public void run() {
-            if (apps.isEmpty()) return;
-            fillPanel();
-            panel.animate().alpha(1f).translationY(0f).setDuration(fast ? 100 : 180)
-                    .setInterpolator(Ui.EASE).start();
+            settle();
         }
     };
+
+    // ------------------------------------------------------------ ciclo
 
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
         Ui.init(this);
+        prefs = getSharedPreferences("tvhome", MODE_PRIVATE);
         repo = new AppRepository(this);
         weather = Weather.cached(this);
         buildUi();
@@ -134,8 +136,6 @@ public class MainActivity extends Activity {
         updateClock();
         reloadApps();
     }
-
-    // ---------------------------------------------------------------- UI
 
     private TextView text(float sizePx, android.graphics.Typeface tf, int color) {
         TextView t = new TextView(this);
@@ -156,61 +156,56 @@ public class MainActivity extends Activity {
 
     private void buildUi() {
         root = new FrameLayout(this);
-        root.setBackgroundColor(0xFF061A48);
+        root.setBackgroundColor(0xFF000B21);
         waves = new WaveView(this);
         root.addView(waves, new FrameLayout.LayoutParams(-1, -1));
-        tint = new TintView(this);
-        root.addView(tint, new FrameLayout.LayoutParams(-1, -1));
+        hero = new HeroView(this);
+        root.addView(hero, new FrameLayout.LayoutParams(-1, -1));
 
-        // barra superior
+        // barra superior (estado B por defecto)
+        bar = new FrameLayout(this);
+        bar.setPivotX(0);
+        bar.setPivotY(0);
         for (int i = 0; i < FN_COUNT; i++) {
             fns[i] = new FnButton(this, FN_ICONS[i]);
-            root.addView(fns[i], lp(px(40), px(40), px(48 + i * 48), px(20)));
+            bar.addView(fns[i], lp(px(ICON), px(ICON), px(i * ICON_PITCH), 0));
         }
-        fnLabel = text(14, Ui.MEDIUM, 0xFFFFFFFF);
+        fnLabel = text(19, Ui.LIGHT, 0xFFFFFFFF);
         fnLabel.setAlpha(0f);
-        root.addView(fnLabel, lp(px(200), px(20), px(48), px(66)));
+        bar.addView(fnLabel, lp(px(220), px(26), 0, px(ICON + 8)));
+        root.addView(bar, lp(px(420), px(90), px(AX), 0));
+
+        // carrusel
+        car = new FrameLayout(this);
+        car.setPivotX(px(AX));
+        car.setPivotY(px(AY));
+        title = text(25, Ui.LIGHT, 0xFFFFFFFF);
+        title.setLetterSpacing(-0.015f);
+        title.setShadowLayer(px(4), 0, px(1), 0xBF000000);
+        title.setEllipsize(TextUtils.TruncateAt.END);
+        car.addView(title, lp(px(520), px(32), px(IDLE_X0), px(180)));
+        actionBar = new ActionBar(this);
+        car.addView(actionBar, lp(px(ACT), px(32), px(AX), px(AY + ACT)));
+        root.addView(car, new FrameLayout.LayoutParams(-1, -1));
+
+        // vista previa
+        preview = new FrameLayout(this);
+        header = text(13, Ui.MEDIUM, 0x8CFFFFFF);
+        header.setLetterSpacing(0.06f);
+        preview.addView(header, lp(px(600), px(20), 0, 0));
+        chipsBox = new FrameLayout(this);
+        preview.addView(chipsBox, lp(px(1008), px(CHIP_H), 0, px(24)));
+        root.addView(preview, lp(px(1008), px(100), px(AX), px(PREV_Y)));
+
+        footer = new FooterView(this);
+        root.addView(footer, lp(px(500), px(24), px(AX), px(673)));
+
+        ring = new FocusRing(this);
+        root.addView(ring, new FrameLayout.LayoutParams(-1, -1));
+
         status = new StatusView(this);
-        root.addView(status, lp(px(400), px(40), px(1280 - 48 - 400), px(20)));
-
-        // fila de apps
-        row = new FrameLayout(this);
-        row.setClipChildren(false);
-        row.setClipToPadding(false);
-        int rp = TileView.pad();
-        root.addView(row, lp(px(1232) + rp, px(170) + 2 * rp, px(48) - rp, px(80) - rp));
-        label = text(24, Ui.LIGHT, 0xFFFFFFFF);
-        sub = text(15, Ui.REGULAR, 0x99FFFFFF);
-        row.addView(label, lp(px(520), px(30), rp, px(122) + rp));
-        row.addView(sub, lp(px(520), px(20), rp, px(154) + rp));
-
-        // panel
-        panel = new FrameLayout(this);
-        panel.setClipChildren(false);
-        panel.setClipToPadding(false);
-        root.addView(panel, lp(px(576 + 32 + 560) + rp, px(324) + 2 * rp, px(48) - rp, px(290) - rp));
-        card = new CardView(this);
-        panel.addView(card, lp(px(576) + 2 * rp, px(324) + 2 * rp, 0, 0));
-        sugHeader = text(13, Ui.MEDIUM, 0x8CFFFFFF);
-        sugHeader.setText("SUGERENCIAS");
-        sugHeader.setLetterSpacing(0.06f);
-        sugHeader.setGravity(Gravity.CENTER_VERTICAL);
-        panel.addView(sugHeader, lp(px(500), px(24), px(576 + 32 + 20) + rp, rp));
-        sugList = new FrameLayout(this);
-        sugList.setClipChildren(false);
-        panel.addView(sugList, lp(px(560), px(300), px(576 + 32) + rp, px(24) + rp));
-    }
-
-    private void buildTiles() {
-        for (TileView t : tiles) row.removeView(t);
-        tiles = new TileView[apps.size()];
-        for (int i = 0; i < tiles.length; i++) {
-            TileView t = new TileView(this, apps.get(i));
-            t.setPivotX(0);
-            t.setPivotY(0);
-            row.addView(t, i, lp(px(BIG) + 2 * TileView.pad(), px(BIG) + 2 * TileView.pad(), 0, 0));
-            tiles[i] = t;
-        }
+        root.addView(status, lp(px(300), px(27), px(1144 - 300), px(36)));
+        applyState(false);
     }
 
     // ------------------------------------------------------------ datos
@@ -235,16 +230,29 @@ public class MainActivity extends Activity {
         String cur = idx < apps.size() ? apps.get(idx).pkg : lastPkg;
         apps = r.row;
         allApps = r.all;
-        idx = 0;
-        if (cur != null) {
-            for (int i = 0; i < apps.size(); i++) {
-                if (apps.get(i).pkg.equals(cur)) idx = i;
-            }
+        int n = 0;
+        if (!focusFirst && cur != null) {
+            for (int i = 0; i < apps.size(); i++) if (apps.get(i).pkg.equals(cur)) n = i;
         }
+        idx = n;
+        focusFirst = false;
         buildTiles();
-        layoutAll(false);
-        fillPanel();
-        tint.setColor(apps.get(idx).accent);
+        layoutCar(false);
+        title.setText(apps.get(idx).label);
+        settle();
+        updateRing(false);
+    }
+
+    private void buildTiles() {
+        for (TileView t : tiles) car.removeView(t);
+        tiles = new TileView[apps.size()];
+        for (int i = 0; i < tiles.length; i++) {
+            TileView t = new TileView(this, apps.get(i));
+            t.setPivotX(0);
+            t.setPivotY(0);
+            car.addView(t, i, lp(px(ACT), px(ACT), 0, 0));
+            tiles[i] = t;
+        }
     }
 
     private void loadUsage() {
@@ -252,39 +260,9 @@ public class MainActivity extends Activity {
         bg.execute(() -> {
             Habits hb = Habits.compute(this);
             handler.post(() -> {
-                if (destroyed) return;
+                if (destroyed || root == null) return;
                 habits = hb;
-                refreshPanel();
-            });
-        });
-        bg.execute(() -> {
-            Map<String, Long> m = new HashMap<>();
-            try {
-                AppOpsManager ao = (AppOpsManager) getSystemService(Context.APP_OPS_SERVICE);
-                int mode = ao.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS,
-                        android.os.Process.myUid(), getPackageName());
-                if (mode == AppOpsManager.MODE_ALLOWED) {
-                    UsageStatsManager u = (UsageStatsManager) getSystemService(Context.USAGE_STATS_SERVICE);
-                    long now = System.currentTimeMillis();
-                    List<UsageStats> l = u.queryUsageStats(UsageStatsManager.INTERVAL_YEARLY,
-                            now - 365L * 86400000L, now);
-                    if (l != null) {
-                        for (UsageStats s : l) {
-                            long t = s.getLastTimeUsed();
-                            Long o = m.get(s.getPackageName());
-                            if (t > 0 && (o == null || t > o)) m.put(s.getPackageName(), t);
-                        }
-                    }
-                } else {
-                    Log.i(TAG, "UsageStats no concedido (appops set com.darian.tvhome GET_USAGE_STATS allow)");
-                }
-            } catch (Throwable t) {
-                Log.w(TAG, "usage: " + t);
-            }
-            handler.post(() -> {
-                if (destroyed) return;
-                usage = m;
-                if (!apps.isEmpty()) sub.setText(subFor(apps.get(idx)));
+                if (!apps.isEmpty()) fillPreview(false);
             });
         });
     }
@@ -300,33 +278,9 @@ public class MainActivity extends Activity {
                 if (destroyed) return;
                 if (w != null) weather = w;
                 updateClock();
-                refreshPanel();
+                if (root != null && !apps.isEmpty()) fillPreview(false);
             });
         });
-    }
-
-    private String subFor(AppEntry a) {
-        if (a.library) return allApps.size() + " apps";
-        if (WEATHER_PKG.equals(a.pkg) && weather != null) return weather.temp + "° · " + weather.desc;
-        Long t = usage.get(a.pkg);
-        return t == null ? "" : ago(System.currentTimeMillis() - t);
-    }
-
-    static String ago(long ms) {
-        long min = ms / 60000;
-        if (min < 1) return "Ahora";
-        if (min < 60) return "Hace " + min + " min";
-        long h = min / 60;
-        if (h < 24) return "Hace " + h + " h";
-        long d = h / 24;
-        if (d == 1) return "Ayer";
-        if (d < 7) return "Hace " + d + " días";
-        if (d < 30) {
-            long w = d / 7;
-            return "Hace " + w + (w == 1 ? " semana" : " semanas");
-        }
-        long mo = d / 30;
-        return "Hace " + mo + (mo == 1 ? " mes" : " meses");
     }
 
     private void updateClock() {
@@ -336,163 +290,210 @@ public class MainActivity extends Activity {
         status.set(ok ? weather.temp + "°" : null, clock);
     }
 
-    // ----------------------------------------------------------- layout
+    // ---------------------------------------------------------- layout
 
     private long dur() {
-        return fast ? 70 : 140;
+        return fast ? 90 : 180;
     }
 
-    private void layoutAll(boolean anim) {
-        layoutRow(anim);
-        layoutFocus();
-    }
-
-    private void layoutRow(boolean anim) {
-        int n = tiles.length;
-        if (n == 0) return;
-        float off = Math.max(0, idx - 1) * STEP;
-        float pd = TileView.pad();
-        for (int j = 0; j < n; j++) {
-            float x = j * STEP + (j > idx ? EXTRA : 0) - off;
-            float s = j == idx ? 1f : W / BIG;
-            float a = x < -W ? 0f : 1f;
-            float z = 0f;
+    /** Carrusel: activo anclado en (136,153), inactivos alineados abajo a la derecha. */
+    private void layoutCar(boolean anim) {
+        float scIdle = IDLE / ACT;
+        for (int j = 0; j < tiles.length; j++) {
+            int k = j - idx;
+            float x, y, s, a;
+            if (k == 0) {
+                x = AX;
+                y = AY;
+                s = 1f;
+                a = 1f;
+            } else {
+                y = IDLE_Y;
+                s = scIdle;
+                x = k > 0 ? IDLE_X0 + (k - 1) * PITCH : AX - 15 - IDLE + (k + 1) * PITCH;
+                a = x + IDLE <= 0 || x > 1290 ? 0f : 0.92f;
+            }
             TileView t = tiles[j];
-            t.setFocusRing(j == idx && zone == ZROW);
+            t.setIdle(k != 0);
             t.animate().cancel();
             if (anim) {
-                t.animate().translationX(px(x) - pd * s + pd).translationY(-pd * s + pd).scaleX(s).scaleY(s).alpha(a).translationZ(z)
-                        .setDuration(dur()).setInterpolator(Ui.EASE).start();
+                t.animate().translationX(px(x)).translationY(px(y)).scaleX(s).scaleY(s).alpha(a)
+                        .setDuration(dur()).setInterpolator(Ui.CAM).start();
             } else {
-                t.setTranslationX(px(x) - pd * s + pd);
-                t.setTranslationY(-pd * s + pd);
+                t.setTranslationX(px(x));
+                t.setTranslationY(px(y));
                 t.setScaleX(s);
                 t.setScaleY(s);
                 t.setAlpha(a);
-                t.setTranslationZ(z);
             }
         }
-        float lx = px(idx * STEP - off + BIG + 16);
-        float la = zone == ZTOP ? 0f : 1f;
-        label.animate().cancel();
-        sub.animate().cancel();
+    }
+
+    private void animTo(View v, float ty, float sc, float al, boolean anim) {
+        v.animate().cancel();
         if (anim) {
-            label.animate().translationX(lx).alpha(la).setDuration(fast ? 90 : 160).setInterpolator(Ui.EASE).start();
-            sub.animate().translationX(lx).alpha(la).setDuration(fast ? 90 : 160).setInterpolator(Ui.EASE).start();
+            v.animate().translationY(ty).scaleX(sc).scaleY(sc).alpha(al).setDuration(260)
+                    .setInterpolator(Ui.CAM).start();
         } else {
-            label.setTranslationX(lx);
-            sub.setTranslationX(lx);
-            label.setAlpha(la);
-            sub.setAlpha(la);
+            v.setTranslationY(ty);
+            v.setScaleX(sc);
+            v.setScaleY(sc);
+            v.setAlpha(al);
         }
-        float ra = zone == ZTOP ? 0.55f : 1f;
-        row.animate().cancel();
-        if (anim) row.animate().alpha(ra).setDuration(160).setInterpolator(Ui.EASE).start();
-        else row.setAlpha(ra);
     }
 
-    private void layoutFocus() {
+    /** Estado A (barra arriba enfocada) o B (carrusel enfocado). */
+    private void applyState(boolean anim) {
+        boolean a = zone == ZTOP;
+        animTo(bar, px(a ? BAR_A_Y : BAR_B_Y), a ? 1f : BAR_B_SCALE, a ? 1f : 0.75f, anim);
+        animTo(car, a ? px(127) : 0f, a ? 0.78f : 1f, a ? 0.40f : 1f, anim);
+        animTo(preview, a ? px(80) : 0f, 1f, a ? 0f : 1f, anim);
+        animTo(footer, 0f, 1f, a ? 0f : 1f, anim);
+        fnLabel.animate().cancel();
+        fnLabel.setText(FN_NAMES[fidx]);
+        fnLabel.setTranslationX(px(fidx * ICON_PITCH));
+        if (anim) fnLabel.animate().alpha(a ? 1f : 0f).setDuration(200).start();
+        else fnLabel.setAlpha(a ? 1f : 0f);
+    }
+
+    private void updateFocusViews() {
         for (int j = 0; j < FN_COUNT; j++) fns[j].setFocusState(zone == ZTOP && j == fidx);
-        if (zone == ZTOP) {
-            fnLabel.setText(FN_NAMES[fidx]);
-            fnLabel.setTranslationX(px(fidx * 48));
-            fnLabel.animate().alpha(1f).setDuration(120).start();
+        for (int j = 0; j < chipViews.size(); j++) chipViews.get(j).setFocusState(zone == ZCHIP && j == cidx);
+    }
+
+    private void updateRing(boolean anim) {
+        if (ring == null) return;
+        if (overlay == OV_LIB) {
+            ring.hide();
+        } else if (zone == ZCAR) {
+            ring.setShape(px(AX), px(AY), px(ACT), px(ACT), px(2), anim);
+        } else if (zone == ZTOP) {
+            ring.setShape(px(AX) + fidx * px(ICON_PITCH), px(BAR_A_Y), px(ICON), px(ICON), px(ICON) / 2f, anim);
         } else {
-            fnLabel.animate().alpha(0f).setDuration(120).start();
-        }
-        boolean cf = zone == ZPANEL && pidx == 0;
-        card.setFocusState(cf);
-        card.animate().cancel();
-        card.animate().translationZ(0f).setDuration(120).start();
-        for (int j = 0; j < sugRows.size(); j++) {
-            sugRows.get(j).setFocusState(zone == ZPANEL && pidx == j + 1);
+            ring.setShape(px(AX) + cidx * px(CHIP_PITCH), px(PREV_Y + 24), px(CHIP_W), px(CHIP_H), px(3), anim);
         }
     }
 
-    // ------------------------------------------------------------ panel
+    private void refreshAll(boolean animRing) {
+        applyState(true);
+        updateFocusViews();
+        updateRing(animRing);
+    }
 
-    private void onFocusedAppChanged(boolean animate) {
+    // ----------------------------------------------- hero + vista previa
+
+    private void onFocusChanged() {
         AppEntry a = apps.get(idx);
-        tint.setColor(a.accent);
-        label.setText(a.label);
-        sub.setText(subFor(a));
-        handler.removeCallbacks(swapRun);
-        if (!animate) {
-            swapRun.run();
+        title.setText(a.label);
+        layoutCar(true);
+        chipsBox.animate().cancel();
+        chipsBox.animate().alpha(0f).setDuration(fast ? 40 : 80).start();
+        header.animate().cancel();
+        header.animate().alpha(0f).setDuration(fast ? 40 : 80).start();
+        handler.removeCallbacks(settleRun);
+        handler.postDelayed(settleRun, 220);
+    }
+
+    /** Tras 220 ms en reposo: arte de fondo y chips (nada pesado mientras se mueve el d-pad). */
+    private void settle() {
+        handler.removeCallbacks(settleRun);
+        if (apps.isEmpty() || root == null) return;
+        final AppEntry a = apps.get(idx);
+        fillPreview(true);
+        if (a.library) {
+            hero.setArt(null, 1f);
             return;
         }
-        panel.animate().cancel();
-        panel.animate().alpha(0f).translationY(px(8)).setDuration(fast ? 60 : 100)
-                .setInterpolator(Ui.EASE).start();
-        handler.postDelayed(swapRun, fast ? 120 : 110);
-    }
-
-    /** Re-llena el panel sin animación de cambio (llegaron datos nuevos). */
-    private void refreshPanel() {
-        if (apps.isEmpty()) return;
-        sub.setText(subFor(apps.get(idx)));
-        fillPanel();
-    }
-
-    private void fillPanel() {
-        if (apps.isEmpty()) return;
-        final AppEntry a = apps.get(idx);
-        label.setText(a.label);
-        sub.setText(subFor(a));
-
-        if (a.library) {
-            card.set(CardView.LIBRARY, a.accent, a.bg, null, "", -1f);
-        } else {
-            card.set(CardView.BANNER, a.accent, a.bg, a.icon, "", -1f);
-            Bitmap cached = banners.get(a.pkg);
-            if (cached != null) {
-                card.setBanner(cached);
+        Bitmap cached = heroCache.get(a.pkg);
+        if (cached != null) {
+            hero.setArt(cached, artK(cached));
+            return;
+        }
+        bg.execute(() -> {
+            Bitmap small;
+            Bitmap full = repo.loadBanner(a);
+            if (full != null) {
+                small = Bitmap.createScaledBitmap(full, 160, 90, true);
             } else {
-                bg.execute(() -> {
-                    Bitmap bm = repo.loadBanner(a);
-                    if (bm == null) return;
-                    banners.put(a.pkg, bm);
-                    handler.post(() -> {
-                        if (!destroyed && idx < apps.size() && apps.get(idx) == a) card.setBanner(bm);
-                    });
-                });
+                small = Bitmap.createBitmap(16, 9, Bitmap.Config.ARGB_8888);
+                small.eraseColor(a.bg | 0xFF000000);
+            }
+            final Bitmap sm = small;
+            handler.post(() -> {
+                if (destroyed || root == null) return;
+                heroCache.put(a.pkg, sm);
+                if (idx < apps.size() && apps.get(idx) == a) hero.setArt(sm, artK(sm));
+            });
+        });
+    }
+
+    /** Imágenes claras (banner blanco) se atenúan para que el fondo no se vea lavado. */
+    private static float artK(Bitmap b) {
+        long sum = 0;
+        int n = 0;
+        for (int y = 0; y < b.getHeight(); y += 4) {
+            for (int x = 0; x < b.getWidth(); x += 4) {
+                int c = b.getPixel(x, y);
+                sum += (((c >> 16) & 255) * 299 + ((c >> 8) & 255) * 587 + (c & 255) * 114) / 1000;
+                n++;
             }
         }
+        float lum = n == 0 ? 0 : sum / (255f * n);
+        return lum > 0.45f ? Math.max(0.3f, 1f - (lum - 0.45f) * 1.6f) : 1f;
+    }
 
-        // sugerencias
-        sugList.removeAllViews();
-        sugRows.clear();
-        sugItems.clear();
-        sugTitles.clear();
+    private void fillPreview(boolean fade) {
+        if (apps.isEmpty() || chipsBox == null) return;
+        AppEntry a = apps.get(idx);
+        chipsBox.removeAllViews();
+        chipViews.clear();
+        chipData.clear();
+        chipApps.clear();
         boolean clima = WEATHER_PKG.equals(a.pkg);
-        sugHeader.setText(clima ? "PRONÓSTICO" : "LO QUE USAS A ESTA HORA");
+        header.setText(clima ? "PRONÓSTICO" : "LO QUE USAS A ESTA HORA");
         if (clima) {
-            if (weather != null) for (String[] f : weather.forecast) addSug(f[0], f[1], null);
+            if (weather != null) {
+                for (String[] f : weather.forecast) {
+                    chipData.add(new String[]{f[0], f[1]});
+                    chipApps.add(null);
+                }
+            }
         } else {
             for (String p : habits.order) {
-                if (sugRows.size() >= 4) break;
-                if (p.equals(a.pkg)) continue;
+                if (chipData.size() >= 4) break;
+                if (p.equals(a.pkg) || AppRepository.ALWAYS_HIDDEN.contains(p)
+                        || Arrays.asList(AppRepository.DEFAULT_HIDDEN).contains(p)) continue;
                 AppEntry t = null;
                 for (AppEntry x : allApps) if (x.pkg.equals(p)) t = x;
-                if (t == null || AppRepository.ALWAYS_HIDDEN.contains(p)
-                        || java.util.Arrays.asList(AppRepository.DEFAULT_HIDDEN).contains(p)) continue;
-                addSug(t.label, habits.meta.get(p), t);
+                if (t == null) continue;
+                chipData.add(new String[]{t.label, habits.meta.get(p)});
+                chipApps.add(t);
             }
         }
-        boolean has = !sugRows.isEmpty();
-        sugHeader.setVisibility(has ? View.VISIBLE : View.INVISIBLE);
-        if (pidx > sugRows.size()) pidx = sugRows.size();
-        if (zone == ZPANEL && pidx > 0 && !has) pidx = 0;
-        layoutFocus();
-    }
-
-    private void addSug(String title, String meta, AppEntry it) {
-        SugRow r = new SugRow(this, title, meta);
-        int i = sugRows.size();
-        sugList.addView(r, lp(px(560), px(52), 0, i * px(58)));
-        sugRows.add(r);
-        sugItems.add(it);
-        sugTitles.add(title);
+        for (int i = 0; i < chipData.size(); i++) {
+            ChipView v = new ChipView(this, chipData.get(i)[0], chipData.get(i)[1]);
+            chipsBox.addView(v, lp(px(CHIP_W), px(CHIP_H), (int) (i * px(CHIP_PITCH)), 0));
+            chipViews.add(v);
+        }
+        boolean has = !chipData.isEmpty();
+        header.setVisibility(has ? View.VISIBLE : View.INVISIBLE);
+        if (cidx >= chipData.size()) cidx = Math.max(0, chipData.size() - 1);
+        if (zone == ZCHIP && !has) {
+            zone = ZCAR;
+            refreshAll(true);
+        }
+        updateFocusViews();
+        chipsBox.animate().cancel();
+        header.animate().cancel();
+        if (fade) {
+            chipsBox.setAlpha(0f);
+            header.setAlpha(0f);
+            chipsBox.animate().alpha(1f).setDuration(120).start();
+            header.animate().alpha(1f).setDuration(120).start();
+        } else {
+            chipsBox.setAlpha(1f);
+            header.setAlpha(1f);
+        }
     }
 
     // ------------------------------------------------------------ teclas
@@ -506,6 +507,10 @@ public class MainActivity extends Activity {
                 || code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT;
         if (code == KeyEvent.KEYCODE_BACK || code == KeyEvent.KEYCODE_ESCAPE) {
             if (e.getAction() == KeyEvent.ACTION_UP) onBack();
+            return true;
+        }
+        if (code == KeyEvent.KEYCODE_MENU || code == KeyEvent.KEYCODE_INFO) {
+            if (e.getAction() == KeyEvent.ACTION_UP) openOptionsForFocus();
             return true;
         }
         if (ok) {
@@ -534,9 +539,9 @@ public class MainActivity extends Activity {
     private void onBack() {
         if (overlay != OV_NONE) {
             closeOverlays();
-        } else if (zone != ZROW) {
-            zone = ZROW;
-            layoutAll(true);
+        } else if (zone != ZCAR) {
+            zone = ZCAR;
+            refreshAll(true);
         }
     }
 
@@ -549,59 +554,58 @@ public class MainActivity extends Activity {
             moveInputs(code);
             return;
         }
+        if (overlay == OV_OPT) {
+            moveOpt(code);
+            return;
+        }
         if (apps.isEmpty()) return;
         boolean l = code == KeyEvent.KEYCODE_DPAD_LEFT, r = code == KeyEvent.KEYCODE_DPAD_RIGHT,
                 u = code == KeyEvent.KEYCODE_DPAD_UP, d = code == KeyEvent.KEYCODE_DPAD_DOWN;
-        int n = sugRows.size();
-        if (zone == ZROW) {
+        if (zone == ZCAR) {
             if (r && idx < apps.size() - 1) {
                 idx++;
-                layoutAll(true);
-                onFocusedAppChanged(true);
+                onFocusChanged();
             } else if (l && idx > 0) {
                 idx--;
-                layoutAll(true);
-                onFocusedAppChanged(true);
+                onFocusChanged();
             } else if (u) {
                 zone = ZTOP;
-                layoutAll(true);
+                refreshAll(true);
             } else if (d) {
-                zone = ZPANEL;
-                pidx = 0;
-                layoutAll(true);
+                if (handler.hasCallbacks(settleRun)) settle();
+                if (!chipViews.isEmpty()) {
+                    zone = ZCHIP;
+                    cidx = 0;
+                    refreshAll(true);
+                }
             }
         } else if (zone == ZTOP) {
             if (r && fidx < FN_COUNT - 1) {
                 fidx++;
-                layoutFocus();
+                applyState(true);
+                updateFocusViews();
+                updateRing(true);
             } else if (l && fidx > 0) {
                 fidx--;
-                layoutFocus();
+                applyState(true);
+                updateFocusViews();
+                updateRing(true);
             } else if (d) {
-                zone = ZROW;
-                layoutAll(true);
+                zone = ZCAR;
+                refreshAll(true);
             }
         } else {
-            if (pidx == 0) {
-                if (u) {
-                    zone = ZROW;
-                    layoutAll(true);
-                } else if (r && n > 0) {
-                    pidx = 1;
-                    layoutFocus();
-                }
-            } else {
-                if (l) {
-                    pidx = 0;
-                    layoutFocus();
-                } else if (d && pidx < n) {
-                    pidx++;
-                    layoutFocus();
-                } else if (u) {
-                    if (pidx > 1) pidx--;
-                    else zone = ZROW;
-                    layoutAll(true);
-                }
+            if (r && cidx < chipViews.size() - 1) {
+                cidx++;
+                updateFocusViews();
+                updateRing(true);
+            } else if (l && cidx > 0) {
+                cidx--;
+                updateFocusViews();
+                updateRing(true);
+            } else if (u) {
+                zone = ZCAR;
+                refreshAll(true);
             }
         }
     }
@@ -615,38 +619,28 @@ public class MainActivity extends Activity {
             if (inpIdx < inpList.size()) selectInput(inpList.get(inpIdx));
             return;
         }
+        if (overlay == OV_OPT) {
+            optOk();
+            return;
+        }
         if (apps.isEmpty()) return;
         AppEntry a = apps.get(idx);
-        if (zone == ZROW) {
+        if (zone == ZCAR) {
             if (a.library) openLibrary();
             else launch(a);
         } else if (zone == ZTOP) {
             runFn(fidx);
-        } else if (pidx == 0) {
-            if (a.library) {
-                openLibrary();
-                return;
-            }
-            launch(a);
         } else {
-            int i = pidx - 1;
-            AppEntry t = i < sugItems.size() ? sugItems.get(i) : null;
+            AppEntry t = cidx < chipApps.size() ? chipApps.get(cidx) : null;
             launch(t != null ? t : a);
         }
     }
 
     private void onLongOk() {
-        AppEntry a = null;
-        if (overlay == OV_LIB && libIdx < libApps.size()) a = libApps.get(libIdx);
-        else if (overlay == OV_NONE && zone == ZROW && idx < apps.size()) a = apps.get(idx);
-        if (a == null || a.library) return;
-        try {
-            Intent i = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                    Uri.fromParts("package", a.pkg, null));
-            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            startActivity(i);
-        } catch (Throwable t) {
-            toast("No se pudo abrir los detalles de la app");
+        if (overlay == OV_LIB && libIdx < libApps.size()) {
+            details(libApps.get(libIdx));
+        } else {
+            openOptionsForFocus();
         }
     }
 
@@ -670,6 +664,7 @@ public class MainActivity extends Activity {
                 toast("No se pudo abrir " + a.label);
                 return;
             }
+            prefs.edit().putLong("t_" + a.pkg, System.currentTimeMillis()).commit();
             i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             startActivity(i);
         } catch (Throwable t) {
@@ -678,14 +673,14 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void launchUri(String uri, AppEntry fallback) {
+    private void details(AppEntry a) {
+        if (a == null || a.library) return;
         try {
-            Intent i = Intent.parseUri(uri, 0);
+            Intent i = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", a.pkg, null));
             i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             startActivity(i);
         } catch (Throwable t) {
-            Log.w(TAG, "intent_uri falló (" + t + "), abro la app");
-            launch(fallback);
+            toast("No se pudo abrir los detalles de la app");
         }
     }
 
@@ -736,9 +731,7 @@ public class MainActivity extends Activity {
         inpList.clear();
         try {
             TvInputManager tm = (TvInputManager) getSystemService(Context.TV_INPUT_SERVICE);
-            for (TvInputInfo info : tm.getTvInputList()) {
-                if (info.isPassthroughInput()) inpList.add(info);
-            }
+            for (TvInputInfo info : tm.getTvInputList()) if (info.isPassthroughInput()) inpList.add(info);
         } catch (Throwable t) {
             Log.w(TAG, "TvInputManager: " + t);
         }
@@ -757,20 +750,19 @@ public class MainActivity extends Activity {
         int n = inpList.size();
         inpView = new FrameLayout(this);
         GradientDrawable g = new GradientDrawable();
-        g.setColor(0xFA102E70);
-        g.setCornerRadius(px(20));
+        g.setColor(0xFA0A1222);
+        g.setCornerRadius(px(3));
         inpView.setBackground(g);
-        inpView.setElevation(px(16));
         inpRows.clear();
         for (int i = 0; i < n; i++) {
             TvInputInfo info = inpList.get(i);
             CharSequence lbl = info.loadCustomLabel(this);
             if (lbl == null || lbl.length() == 0) lbl = info.loadLabel(this);
-            SugRow r = new SugRow(this, String.valueOf(lbl), null);
-            inpView.addView(r, lp(px(296), px(52), px(12), px(12) + i * px(58)));
+            OptRow r = new OptRow(this, String.valueOf(lbl));
+            inpView.addView(r, lp(px(224), px(40), px(8), px(8) + i * px(44)));
             inpRows.add(r);
         }
-        root.addView(inpView, lp(px(320), px(24) + n * px(58) - px(6), px(48), px(100)));
+        root.addView(inpView, lp(px(240), px(16) + n * px(44) - px(4), px(AX), px(BAR_A_Y + ICON + 40)));
         inpView.setAlpha(0f);
         inpView.animate().alpha(1f).setDuration(120).start();
         focusInput();
@@ -802,6 +794,88 @@ public class MainActivity extends Activity {
         }
     }
 
+    // ------------------------------------------------------- Opciones
+
+    private void openOptionsForFocus() {
+        if (overlay != OV_NONE || zone != ZCAR || apps.isEmpty()) return;
+        AppEntry a = apps.get(idx);
+        if (a.library) return;
+        openOptions(a);
+    }
+
+    private void openOptions(AppEntry a) {
+        optApp = a;
+        overlay = OV_OPT;
+        optIds.clear();
+        optIds.add(0);
+        optIds.add(1);
+        boolean system = false;
+        try {
+            ApplicationInfo ai = getPackageManager().getApplicationInfo(a.pkg, 0);
+            system = (ai.flags & ApplicationInfo.FLAG_SYSTEM) != 0 && (ai.flags & ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) == 0;
+        } catch (Throwable ignored) {
+        }
+        if (!system) optIds.add(2);
+        optIds.add(3);
+        String[] names = {"Abrir", "Información de la app", "Desinstalar", "Mover al inicio"};
+        optView = new FrameLayout(this);
+        optView.setBackgroundColor(0xE60A1222);
+        TextView t = text(19, Ui.LIGHT, 0xFFFFFFFF);
+        t.setText(a.label);
+        t.setEllipsize(TextUtils.TruncateAt.END);
+        optView.addView(t, lp(px(232), px(26), px(24), px(32)));
+        optRows.clear();
+        for (int i = 0; i < optIds.size(); i++) {
+            OptRow r = new OptRow(this, names[optIds.get(i)]);
+            optView.addView(r, lp(px(232), px(40), px(24), px(88) + i * px(44)));
+            optRows.add(r);
+        }
+        optIdx = 0;
+        focusOpt();
+        root.addView(optView, lp(px(280), px(720), px(1000), 0));
+        optView.setTranslationX(px(280));
+        optView.animate().translationX(0f).setDuration(180).setInterpolator(Ui.CAM).start();
+    }
+
+    private void focusOpt() {
+        for (int i = 0; i < optRows.size(); i++) optRows.get(i).setFocusState(i == optIdx);
+    }
+
+    private void moveOpt(int code) {
+        if (code == KeyEvent.KEYCODE_DPAD_DOWN && optIdx < optRows.size() - 1) optIdx++;
+        else if (code == KeyEvent.KEYCODE_DPAD_UP && optIdx > 0) optIdx--;
+        else if (code == KeyEvent.KEYCODE_DPAD_LEFT) {
+            closeOverlays();
+            return;
+        }
+        focusOpt();
+    }
+
+    private void optOk() {
+        AppEntry a = optApp;
+        int id = optIdx < optIds.size() ? optIds.get(optIdx) : 0;
+        closeOverlays();
+        if (a == null) return;
+        if (id == 0) {
+            launch(a);
+        } else if (id == 1) {
+            details(a);
+        } else if (id == 2) {
+            try {
+                Intent i = new Intent(Intent.ACTION_DELETE, Uri.parse("package:" + a.pkg));
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(i);
+            } catch (Throwable t) {
+                toast("No se pudo desinstalar");
+            }
+        } else {
+            prefs.edit().putLong("t_" + a.pkg, System.currentTimeMillis()).commit();
+            appsSig = "";
+            focusFirst = true;
+            reloadApps();
+        }
+    }
+
     // -------------------------------------------------------- Biblioteca
 
     private void openLibrary() {
@@ -810,51 +884,48 @@ public class MainActivity extends Activity {
         libIdx = 0;
         libScroll = 0;
         libView = new FrameLayout(this);
-        libView.setBackground(new ColorDrawable(0xF5061A48));
-        TextView title = text(24, Ui.LIGHT, 0xFFFFFFFF);
-        title.setText("Biblioteca");
-        libView.addView(title, lp(px(400), px(32), px(48), px(30)));
+        libView.setBackground(new ColorDrawable(0xF5000B21));
+        TextView t = text(24, Ui.LIGHT, 0xFFFFFFFF);
+        t.setText("Biblioteca");
+        libView.addView(t, lp(px(400), px(32), px(48), px(30)));
         libContent = new FrameLayout(this);
-        libContent.setClipChildren(false);
         libView.addView(libContent, new FrameLayout.LayoutParams(-1, -1));
         libTiles.clear();
         final int cols = 8;
         for (int i = 0; i < libApps.size(); i++) {
             AppEntry a = libApps.get(i);
-            int cx = px(48 + (i % cols) * 148 + W / 2), cy = px(104 + (i / cols) * 156 + W / 2);
-            TileView t = new TileView(this, a);
-            float base = W / BIG;
-            t.setScaleX(base);
-            t.setScaleY(base);
-            libContent.addView(t, lp(px(BIG) + 2 * TileView.pad(), px(BIG) + 2 * TileView.pad(), cx - px(BIG) / 2 - TileView.pad(), cy - px(BIG) / 2 - TileView.pad()));
-            libTiles.add(t);
+            int cx = px(48 + (i % cols) * 148 + 56), cy = px(104 + (i / cols) * 156 + 56);
+            TileView tv = new TileView(this, a);
+            tv.setScaleX(112f / ACT);
+            tv.setScaleY(112f / ACT);
+            tv.setIdle(true);
+            libContent.addView(tv, lp(px(ACT), px(ACT), cx - px(ACT) / 2, cy - px(ACT) / 2));
+            libTiles.add(tv);
             TextView l = text(14, Ui.REGULAR, 0xCCFFFFFF);
             l.setGravity(Gravity.CENTER);
-            l.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            l.setEllipsize(TextUtils.TruncateAt.END);
             l.setText(a.label);
-            libContent.addView(l, lp(px(140), px(20), cx - px(70), cy + px(W / 2 + 12)));
+            libContent.addView(l, lp(px(140), px(20), cx - px(70), cy + px(68)));
         }
         root.addView(libView, new FrameLayout.LayoutParams(-1, -1));
         libView.setAlpha(0f);
-        libView.animate().alpha(1f).setDuration(160).setInterpolator(Ui.EASE).start();
+        libView.animate().alpha(1f).setDuration(160).setInterpolator(Ui.CAM).start();
+        ring.hide();
         focusLib(false);
     }
 
     private void focusLib(boolean anim) {
-        float base = W / BIG;
+        float base = 112f / ACT;
         for (int i = 0; i < libTiles.size(); i++) {
             TileView t = libTiles.get(i);
             boolean f = i == libIdx;
             t.setFocusRing(f);
             float s = f ? base * 1.12f : base;
             t.animate().cancel();
-            if (anim) {
-                t.animate().scaleX(s).scaleY(s).translationZ(f ? px(12) : 0f)
-                        .setDuration(fast ? 70 : 140).setInterpolator(Ui.EASE).start();
-            } else {
+            if (anim) t.animate().scaleX(s).scaleY(s).setDuration(fast ? 70 : 140).setInterpolator(Ui.CAM).start();
+            else {
                 t.setScaleX(s);
                 t.setScaleY(s);
-                t.setTranslationZ(f ? px(12) : 0f);
             }
         }
         int rowN = libIdx / 8;
@@ -862,7 +933,7 @@ public class MainActivity extends Activity {
         else if (rowN > libScroll + 2) libScroll = rowN - 2;
         float ty = -libScroll * px(156);
         libContent.animate().cancel();
-        if (anim) libContent.animate().translationY(ty).setDuration(fast ? 90 : 180).setInterpolator(Ui.EASE).start();
+        if (anim) libContent.animate().translationY(ty).setDuration(fast ? 90 : 180).setInterpolator(Ui.CAM).start();
         else libContent.setTranslationY(ty);
     }
 
@@ -889,38 +960,13 @@ public class MainActivity extends Activity {
             inpView = null;
             inpRows.clear();
         }
+        if (optView != null) {
+            root.removeView(optView);
+            optView = null;
+            optRows.clear();
+        }
         overlay = OV_NONE;
-    }
-
-    /** Suelta vistas, bitmaps y cachés al pasar a segundo plano (se reconstruye en onStart). */
-    private void tearDown() {
-        handler.removeCallbacks(swapRun);
-        closeOverlays();
-        if (idx < apps.size()) lastPkg = apps.get(idx).pkg;
-        setContentView(new View(this));
-        root = null;
-        waves = null;
-        tint = null;
-        row = null;
-        panel = null;
-        card = null;
-        sugList = null;
-        status = null;
-        tiles = new TileView[0];
-        sugRows.clear();
-        sugItems.clear();
-        apps = new ArrayList<>();
-        allApps = new ArrayList<>();
-        appsSig = "";
-        banners.evictAll();
-        bg.execute(() -> repo.clear());
-        handler.postDelayed(() -> Runtime.getRuntime().gc(), 600);
-    }
-
-    @Override
-    public void onTrimMemory(int level) {
-        super.onTrimMemory(level);
-        if (level >= TRIM_MEMORY_UI_HIDDEN) banners.evictAll();
+        if (ring != null) updateRing(false);
     }
 
     // --------------------------------------------------------- ciclo de vida
@@ -928,21 +974,26 @@ public class MainActivity extends Activity {
     @Override
     protected void onNewIntent(Intent i) {
         super.onNewIntent(i);
-        if (root == null) {
-            zone = ZROW;
-            return;
-        }
+        focusFirst = true;
+        zone = ZCAR;
+        if (root == null) return;
         closeOverlays();
-        if (zone != ZROW) {
-            zone = ZROW;
-            layoutAll(true);
+        if (!apps.isEmpty()) {
+            idx = 0;
+            layoutCar(true);
+            title.setText(apps.get(0).label);
+            settle();
         }
+        refreshAll(false);
+        appsSig = "";
+        reloadApps();
     }
 
     @Override
     protected void onStart() {
         super.onStart();
         if (root == null) {
+            focusFirst = true;
             buildUi();
             setContentView(root);
             updateClock();
@@ -969,6 +1020,7 @@ public class MainActivity extends Activity {
         super.onResume();
         if (root == null) return;
         waves.start();
+        ring.startBreath();
         updateClock();
         reloadApps();
         maybeFetchWeather();
@@ -977,7 +1029,40 @@ public class MainActivity extends Activity {
     @Override
     protected void onPause() {
         if (waves != null) waves.stop();
+        if (ring != null) ring.stopBreath();
         super.onPause();
+    }
+
+    /** Suelta vistas y cachés al pasar a segundo plano (se reconstruye en onStart). */
+    private void tearDown() {
+        handler.removeCallbacks(settleRun);
+        closeOverlays();
+        if (idx < apps.size()) lastPkg = apps.get(idx).pkg;
+        setContentView(new View(this));
+        root = null;
+        waves = null;
+        hero = null;
+        ring = null;
+        car = null;
+        bar = null;
+        preview = null;
+        chipsBox = null;
+        status = null;
+        tiles = new TileView[0];
+        chipViews.clear();
+        apps = new ArrayList<>();
+        allApps = new ArrayList<>();
+        appsSig = "";
+        zone = ZCAR;
+        heroCache.evictAll();
+        bg.execute(() -> repo.clear());
+        handler.postDelayed(() -> Runtime.getRuntime().gc(), 600);
+    }
+
+    @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (level >= TRIM_MEMORY_UI_HIDDEN) heroCache.evictAll();
     }
 
     /** true cuando abrimos otra app: al pasar a segundo plano cerramos el proceso para no ocupar RAM. */

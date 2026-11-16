@@ -55,7 +55,7 @@ final class AppRepository {
     AppRepository(Context c) {
         ctx = c.getApplicationContext();
         pm = ctx.getPackageManager();
-        iconPx = Ui.px(168 * 0.44f);
+        iconPx = Ui.px(179 * 0.44f);
     }
 
     void clear() {
@@ -87,7 +87,7 @@ final class AppRepository {
         Arrays.sort(sc);
         r.signature = new String(sc);
 
-        List<String> order = new ArrayList<>(Arrays.asList(DEFAULT_ORDER));
+        List<String> pins = new ArrayList<>();
         Set<String> hidden = new HashSet<>(Arrays.asList(DEFAULT_HIDDEN));
         try {
             File f = new File(ctx.getFilesDir(), "config.json");
@@ -101,8 +101,7 @@ final class AppRepository {
                 JSONObject o = new JSONObject(bo.toString("UTF-8"));
                 JSONArray oa = o.optJSONArray("order");
                 if (oa != null) {
-                    order.clear();
-                    for (int i = 0; i < oa.length(); i++) order.add(oa.getString(i));
+                    for (int i = 0; i < oa.length(); i++) pins.add(oa.getString(i));
                 }
                 JSONArray ha = o.optJSONArray("hidden");
                 if (ha != null) {
@@ -127,8 +126,26 @@ final class AppRepository {
         Collections.sort(all, (x, y) -> x.label.compareToIgnoreCase(y.label));
         r.all = all;
 
+        // MRU: máximo entre UsageStats y nuestros lanzamientos; sin uso, orden por defecto y alfabético.
+        Map<String, Long> times = usageTimes();
+        android.content.SharedPreferences sp = ctx.getSharedPreferences("tvhome", Context.MODE_PRIVATE);
+        for (String p : byPkg.keySet()) {
+            long t = sp.getLong("t_" + p, 0);
+            Long u = times.get(p);
+            if (u != null && u > t) t = u;
+            times.put(p, t);
+        }
         Set<String> used = new HashSet<>();
-        for (String p : order) {
+        for (String p : pins) {
+            AppEntry a = cache.get(p);
+            if (a != null && !hidden.contains(p) && used.add(p)) r.row.add(a);
+        }
+        List<AppEntry> mru = new ArrayList<>();
+        for (AppEntry a : all) if (!hidden.contains(a.pkg) && !used.contains(a.pkg) && times.get(a.pkg) > 0) mru.add(a);
+        final Map<String, Long> tt = times;
+        Collections.sort(mru, (x, y) -> Long.compare(tt.get(y.pkg), tt.get(x.pkg)));
+        for (AppEntry a : mru) if (used.add(a.pkg)) r.row.add(a);
+        for (String p : DEFAULT_ORDER) {
             AppEntry a = cache.get(p);
             if (a != null && !hidden.contains(p) && used.add(p)) r.row.add(a);
         }
@@ -142,7 +159,33 @@ final class AppRepository {
         lib.bg = 0x24FFFFFF;
         lib.accent = 0xFF8AA0FF;
         r.row.add(lib);
+        StringBuilder os = new StringBuilder(r.signature).append('|');
+        for (AppEntry a : r.row) os.append(a.pkg).append(',');
+        r.signature = os.toString();
         return r;
+    }
+
+    private Map<String, Long> usageTimes() {
+        Map<String, Long> m = new HashMap<>();
+        try {
+            android.app.AppOpsManager ao = (android.app.AppOpsManager) ctx.getSystemService(Context.APP_OPS_SERVICE);
+            if (ao.checkOpNoThrow(android.app.AppOpsManager.OPSTR_GET_USAGE_STATS, android.os.Process.myUid(),
+                    ctx.getPackageName()) != android.app.AppOpsManager.MODE_ALLOWED) return m;
+            android.app.usage.UsageStatsManager u = (android.app.usage.UsageStatsManager)
+                    ctx.getSystemService(Context.USAGE_STATS_SERVICE);
+            long now = System.currentTimeMillis();
+            List<android.app.usage.UsageStats> l = u.queryUsageStats(
+                    android.app.usage.UsageStatsManager.INTERVAL_YEARLY, now - 365L * 86400000L, now);
+            if (l != null) {
+                for (android.app.usage.UsageStats x : l) {
+                    Long o = m.get(x.getPackageName());
+                    if (o == null || x.getLastTimeUsed() > o) m.put(x.getPackageName(), x.getLastTimeUsed());
+                }
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "usageTimes: " + t);
+        }
+        return m;
     }
 
     private AppEntry build(ResolveInfo ri) {

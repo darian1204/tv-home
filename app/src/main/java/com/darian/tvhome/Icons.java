@@ -26,6 +26,16 @@ final class Icons {
         arc(12, cy, r, 270 - a, 2 * a);
     }
 
+    /** Glifo de opciones (tres líneas), centrado en (cx, cy). */
+    static void drawMenu(Canvas c, float cx, float cy, float size, int color) {
+        P.setColor(color);
+        P.setStyle(Paint.Style.STROKE);
+        P.setStrokeCap(Paint.Cap.ROUND);
+        P.setStrokeWidth(Math.max(1.2f, size / 8f));
+        float half = size / 2f, gap = size / 3.2f;
+        for (int i = -1; i <= 1; i++) c.drawLine(cx - half, cy + i * gap, cx + half, cy + i * gap, P);
+    }
+
     /** Dibuja el icono centrado en (cx, cy) con lado `size`. */
     static void draw(Canvas c, int kind, float cx, float cy, float size, int color) {
         c.save();

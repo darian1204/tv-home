@@ -1,38 +1,38 @@
 package com.darian.tvhome;
 
+import android.animation.ValueAnimator;
 import android.content.Context;
 import android.graphics.Bitmap;
+import android.graphics.BlurMaskFilter;
 import android.graphics.Canvas;
 import android.graphics.LinearGradient;
-import android.graphics.Outline;
 import android.graphics.Paint;
 import android.graphics.Path;
+import android.graphics.PorterDuff;
+import android.graphics.PorterDuffXfermode;
 import android.graphics.RectF;
 import android.graphics.Shader;
 import android.text.TextPaint;
 import android.text.TextUtils;
 import android.view.View;
-import android.view.ViewOutlineProvider;
+
+import java.util.HashMap;
 
 import static com.darian.tvhome.Ui.px;
 
-/** Tile de app: cuadrado de 168 px (base) que se reduce a 112 px sin foco. */
+/** Tile de app: 179 px (base); los inactivos se reducen a 120 px con escala. */
 final class TileView extends View {
     final AppEntry e;
-    private boolean focus;
+    private boolean focus, idle;
     private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF r = new RectF();
-
-    static int pad() {
-        return px(8);
-    }
 
     TileView(Context c, AppEntry e) {
         super(c);
         this.e = e;
-        final int rad = px(24);
     }
 
+    /** Anillo interior de 2 px (usado en la Biblioteca). */
     void setFocusRing(boolean f) {
         if (focus != f) {
             focus = f;
@@ -40,11 +40,16 @@ final class TileView extends View {
         }
     }
 
+    void setIdle(boolean i) {
+        if (idle != i) {
+            idle = i;
+            invalidate();
+        }
+    }
+
     @Override
     protected void onDraw(Canvas c) {
-        int pd = pad();
-        float w = getWidth() - 2 * pd, h = getHeight() - 2 * pd, rad = px(24);
-        c.translate(pd, pd);
+        float w = getWidth(), h = getHeight(), rad = px(2.5f);
         r.set(0, 0, w, h);
         p.setStyle(Paint.Style.FILL);
         p.setColor(e.bg);
@@ -54,18 +59,18 @@ final class TileView extends View {
         } else if (e.icon != null) {
             c.drawBitmap(e.icon, (w - e.icon.getWidth()) / 2f, (h - e.icon.getHeight()) / 2f, p);
         }
-        if (focus) {
-            float o = px(4);
+        if (idle || focus) {
+            float s = focus ? px(2) : px(1.5f);
             p.setStyle(Paint.Style.STROKE);
-            p.setStrokeWidth(Math.max(1f, px(2)));
-            p.setColor(0xFFFFFFFF);
-            r.set(-o, -o, w + o, h + o);
-            c.drawRoundRect(r, rad + o, rad + o, p);
+            p.setStrokeWidth(s);
+            p.setColor(focus ? 0xFFFFFFFF : 0x24FFFFFF);
+            r.set(s / 2, s / 2, w - s / 2, h - s / 2);
+            c.drawRoundRect(r, rad, rad, p);
         }
     }
 }
 
-/** Botón redondo de la barra superior. */
+/** Botón (icono) de la barra superior. */
 final class FnButton extends View {
     private final int kind;
     private boolean focus;
@@ -87,98 +92,26 @@ final class FnButton extends View {
     protected void onDraw(Canvas c) {
         float w = getWidth(), h = getHeight();
         if (focus) {
-            p.setColor(0xFFFFFFFF);
+            p.setColor(0x24FFFFFF);
             c.drawCircle(w / 2, h / 2, w / 2, p);
         }
-        Icons.draw(c, kind, w / 2, h / 2, px(22), focus ? Ui.DARK_BLUE : 0xCCFFFFFF);
+        Icons.draw(c, kind, w / 2, h / 2, w * 0.58f, focus ? 0xFFFFFFFF : 0xCCFFFFFF);
     }
 }
 
-/** Fila de texto (sugerencias, entradas). */
-final class SugRow extends View {
-    private final String title, meta;
-    private boolean focus;
-    private final Paint bg = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final TextPaint tp = new TextPaint(Paint.ANTI_ALIAS_FLAG);
-    private final TextPaint mp = new TextPaint(Paint.ANTI_ALIAS_FLAG);
-    private final RectF r = new RectF();
-
-    SugRow(Context c, String title, String meta) {
-        super(c);
-        this.title = title;
-        this.meta = meta == null ? "" : meta;
-        tp.setTypeface(Ui.REGULAR);
-        tp.setTextSize(px(17));
-        mp.setTypeface(Ui.REGULAR);
-        mp.setTextSize(px(13));
-    }
-
-    void setFocusState(boolean f) {
-        if (focus != f) {
-            focus = f;
-            invalidate();
-        }
-    }
-
-    @Override
-    protected void onDraw(Canvas c) {
-        float w = getWidth(), h = getHeight(), pad = px(20);
-        if (focus) {
-            bg.setColor(0xFFFFFFFF);
-            r.set(0, 0, w, h);
-            c.drawRoundRect(r, px(14), px(14), bg);
-        }
-        tp.setColor(focus ? Ui.DARK_BLUE : 0xE0FFFFFF);
-        mp.setColor(focus ? 0x990D2A66 : 0x80FFFFFF);
-        float mw = meta.isEmpty() ? 0 : mp.measureText(meta);
-        float avail = w - 2 * pad - (mw > 0 ? mw + pad : 0);
-        CharSequence t = TextUtils.ellipsize(title, tp, avail, TextUtils.TruncateAt.END);
-        float base = h / 2 - (tp.ascent() + tp.descent()) / 2;
-        c.drawText(t, 0, t.length(), pad, base, tp);
-        if (mw > 0) c.drawText(meta, w - pad - mw, h / 2 - (mp.ascent() + mp.descent()) / 2, mp);
-    }
-}
-
-/** Tarjeta grande de 576x324. */
-final class CardView extends View {
-    static final int BANNER = 0, CONTINUE = 1, LIBRARY = 2;
-    private int mode = BANNER, accent = 0xFF7A8CFF, bgc = 0xFF2A2D36;
-    private String title = "";
-    private float progress = -1f;
-    private Bitmap banner, icon;
+/** Fila de menú rectangular (opciones, entradas). */
+final class OptRow extends View {
+    private final String title;
     private boolean focus;
     private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final TextPaint tp = new TextPaint(Paint.ANTI_ALIAS_FLAG);
     private final RectF r = new RectF();
-    private final Path clip = new Path();
-    private Shader fill, shade;
 
-    static int pad() {
-        return px(8);
-    }
-
-    CardView(Context c) {
+    OptRow(Context c, String title) {
         super(c);
+        this.title = title;
         tp.setTypeface(Ui.REGULAR);
-        tp.setTextSize(px(20));
-        tp.setColor(0xFFFFFFFF);
-    }
-
-    void set(int mode, int accent, int bg, Bitmap icon, String title, float progress) {
-        this.mode = mode;
-        this.accent = accent;
-        this.bgc = bg;
-        this.icon = icon;
-        this.title = title == null ? "" : title;
-        this.progress = progress;
-        this.banner = null;
-        fill = null;
-        invalidate();
-    }
-
-    void setBanner(Bitmap b) {
-        banner = b;
-        invalidate();
+        tp.setTextSize(px(15));
     }
 
     void setFocusState(boolean f) {
@@ -190,90 +123,154 @@ final class CardView extends View {
 
     @Override
     protected void onDraw(Canvas c) {
-        int pd = pad();
-        float w = getWidth() - 2 * pd, h = getHeight() - 2 * pd, rad = px(20);
-        c.translate(pd, pd);
-        r.set(0, 0, w, h);
-        clip.reset();
-        clip.addRoundRect(r, rad, rad, Path.Direction.CW);
-        c.save();
-        c.clipPath(clip);
-        if (fill == null) {
-            // linear-gradient(135deg, accent cc, bg 75%)
-            int a = (accent & 0x00FFFFFF) | 0xCC000000;
-            int b = mode == LIBRARY ? 0xFF2A3F7A : (bgc | 0xFF000000);
-            if (mode == BANNER) a = b; // banner: fondo liso del color del banner, sin degradado
-            fill = new LinearGradient(0, 0, w, h, new int[]{a, b, b}, new float[]{0f, 0.75f, 1f},
-                    Shader.TileMode.CLAMP);
-        }
-        p.setShader(fill);
-        p.setStyle(Paint.Style.FILL);
-        c.drawRect(r, p);
-        p.setShader(null);
-
-        if (mode == CONTINUE) {
-            if (shade == null) {
-                shade = new LinearGradient(0, h, 0, h * 0.45f, 0xB3000000, 0x00000000, Shader.TileMode.CLAMP);
-            }
-            p.setShader(shade);
-            c.drawRect(r, p);
-            p.setShader(null);
-            float left = px(20);
-            float barTop = h - px(18) - px(3);
-            float titleBottom = progress >= 0 ? barTop - px(10) : h - px(18);
-            float room = w - left - px(20) - px(48) - px(16);
-            CharSequence t = TextUtils.ellipsize(title, tp, room, TextUtils.TruncateAt.END);
-            c.drawText(t, 0, t.length(), left, titleBottom - tp.descent() - px(2), tp);
-            if (progress >= 0) {
-                p.setColor(0x40FFFFFF);
-                r.set(left, barTop, left + px(240), barTop + px(3));
-                c.drawRoundRect(r, px(2), px(2), p);
-                p.setColor(0xFFFFFFFF);
-                r.set(left, barTop, left + px(240) * progress, barTop + px(3));
-                c.drawRoundRect(r, px(2), px(2), p);
-            }
-            float pc = px(48);
-            p.setColor(focus ? 0xFFFFFFFF : 0x29FFFFFF);
-            c.drawCircle(w - px(20) - pc / 2, h - px(20) - pc / 2, pc / 2, p);
-            Icons.draw(c, Icons.PLAY, w - px(20) - pc / 2 + px(1.5f), h - px(20) - pc / 2, px(16),
-                    focus ? Ui.DARK_BLUE : 0xFFFFFFFF);
-        } else if (mode == LIBRARY) {
-            Icons.draw(c, Icons.GRID, w / 2, h / 2, px(120), 0xFFFFFFFF);
-        } else if (banner != null) {
-            // Tamaño nativo (nunca se amplía); solo se reduce si no cabe.
-            float bw = banner.getWidth(), bh = banner.getHeight();
-            float s = Math.min(1f, Math.min(w / bw, h / bh));
-            float dw = bw * s, dh = bh * s;
-            r.set((w - dw) / 2f, (h - dh) / 2f, (w + dw) / 2f, (h + dh) / 2f);
-            c.drawBitmap(banner, null, r, p);
-        } else if (icon != null) {
-            float d = px(96);
-            r.set((w - d) / 2f, (h - d) / 2f, (w + d) / 2f, (h + d) / 2f);
-            p.setFilterBitmap(true);
-            c.drawBitmap(icon, null, r, p);
-        }
-        c.restore();
+        float w = getWidth(), h = getHeight();
         if (focus) {
-            float o = px(4);
+            p.setStyle(Paint.Style.FILL);
+            p.setColor(0x2EFFFFFF);
+            r.set(0, 0, w, h);
+            c.drawRoundRect(r, px(2), px(2), p);
+            float s = px(2);
             p.setStyle(Paint.Style.STROKE);
-            p.setStrokeWidth(Math.max(1f, px(2)));
+            p.setStrokeWidth(s);
             p.setColor(0xFFFFFFFF);
-            r.set(-o, -o, w + o, h + o);
-            c.drawRoundRect(r, rad + o, rad + o, p);
+            r.set(s / 2, s / 2, w - s / 2, h - s / 2);
+            c.drawRoundRect(r, px(2), px(2), p);
+        }
+        tp.setColor(0xFFFFFFFF);
+        CharSequence t = TextUtils.ellipsize(title, tp, w - px(32), TextUtils.TruncateAt.END);
+        c.drawText(t, 0, t.length(), px(16), h / 2 - (tp.ascent() + tp.descent()) / 2, tp);
+    }
+}
+
+/** Chip de cristal de la zona de vista previa. */
+final class ChipView extends View {
+    private final String name, meta;
+    private boolean focus;
+    private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final TextPaint tp = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+    private final TextPaint mp = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+    private final RectF r = new RectF();
+
+    ChipView(Context c, String name, String meta) {
+        super(c);
+        this.name = name;
+        this.meta = meta == null ? "" : meta;
+        tp.setTypeface(Ui.REGULAR);
+        tp.setTextSize(px(15));
+        tp.setColor(0xFFFFFFFF);
+        mp.setTypeface(Ui.REGULAR);
+        mp.setTextSize(px(13));
+        mp.setColor(0x99FFFFFF);
+    }
+
+    void setFocusState(boolean f) {
+        if (focus != f) {
+            focus = f;
+            invalidate();
+        }
+    }
+
+    @Override
+    protected void onDraw(Canvas c) {
+        float w = getWidth(), h = getHeight(), rad = px(3);
+        r.set(0, 0, w, h);
+        p.setStyle(Paint.Style.FILL);
+        p.setColor(focus ? 0x2EFFFFFF : 0x1AFFFFFF);
+        c.drawRoundRect(r, rad, rad, p);
+        if (!focus) {
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeWidth(Math.max(1f, px(1)));
+            p.setColor(0x24FFFFFF);
+            r.set(0.5f, 0.5f, w - 0.5f, h - 0.5f);
+            c.drawRoundRect(r, rad, rad, p);
+        }
+        float pad = px(16), avail = w - 2 * pad;
+        CharSequence t = TextUtils.ellipsize(name, tp, avail, TextUtils.TruncateAt.END);
+        if (meta.isEmpty()) {
+            c.drawText(t, 0, t.length(), pad, h / 2 - (tp.ascent() + tp.descent()) / 2, tp);
+        } else {
+            c.drawText(t, 0, t.length(), pad, h * 0.42f, tp);
+            CharSequence m = TextUtils.ellipsize(meta, mp, avail, TextUtils.TruncateAt.END);
+            c.drawText(m, 0, m.length(), pad, h * 0.42f + px(21), mp);
         }
     }
 }
 
-/** Temperatura + reloj arriba a la derecha. */
+/** Barra de acción pegada bajo el tile activo: "Abrir" y glifo de opciones. */
+final class ActionBar extends View {
+    private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final TextPaint tp = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+    private final Path path = new Path();
+    private final RectF r = new RectF();
+
+    ActionBar(Context c) {
+        super(c);
+        tp.setTypeface(Ui.MEDIUM);
+        tp.setTextSize(px(15));
+        tp.setColor(0xFFFFFFFF);
+    }
+
+    @Override
+    protected void onDraw(Canvas c) {
+        float w = getWidth(), h = getHeight(), rad = px(2);
+        r.set(0, 0, w, h);
+        path.reset();
+        path.addRoundRect(r, new float[]{0, 0, 0, 0, rad, rad, rad, rad}, Path.Direction.CW);
+        p.setStyle(Paint.Style.FILL);
+        p.setColor(0xB8001C4A);
+        c.drawPath(path, p);
+        c.drawText("Abrir", px(12), h / 2 - (tp.ascent() + tp.descent()) / 2, tp);
+        Icons.drawMenu(c, w - px(12) - px(7), h / 2, px(14), 0xFFFFFFFF);
+    }
+}
+
+/** Pie con las indicaciones de botones. */
+final class FooterView extends View {
+    private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final TextPaint tp = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+    private final RectF r = new RectF();
+
+    FooterView(Context c) {
+        super(c);
+        tp.setTypeface(Ui.REGULAR);
+        tp.setTextSize(px(13));
+        tp.setColor(0xCCFFFFFF);
+    }
+
+    @Override
+    protected void onDraw(Canvas c) {
+        float h = getHeight(), bw = px(26), bh = px(18);
+        float x = 0, cy = h / 2;
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeWidth(Math.max(1f, px(1)));
+        p.setColor(0xCCFFFFFF);
+        for (int i = 0; i < 2; i++) {
+            r.set(x, cy - bh / 2, x + bw, cy + bh / 2);
+            c.drawRoundRect(r, px(3), px(3), p);
+            if (i == 0) {
+                tp.setTextAlign(Paint.Align.CENTER);
+                c.drawText("OK", x + bw / 2, cy - (tp.ascent() + tp.descent()) / 2, tp);
+            } else {
+                Icons.drawMenu(c, x + bw / 2, cy, px(11), 0xCCFFFFFF);
+            }
+            tp.setTextAlign(Paint.Align.LEFT);
+            String t = i == 0 ? "Abrir" : "Opciones";
+            c.drawText(t, x + bw + px(8), cy - (tp.ascent() + tp.descent()) / 2, tp);
+            x += bw + px(8) + tp.measureText(t) + px(28);
+        }
+    }
+}
+
+/** Temperatura + reloj arriba a la derecha (no enfocable). */
 final class StatusView extends View {
     private String temp, clock = "";
     private final TextPaint tp = new TextPaint(Paint.ANTI_ALIAS_FLAG);
 
     StatusView(Context c) {
         super(c);
-        tp.setTypeface(Ui.LIGHT);
-        tp.setTextSize(px(18));
-        tp.setColor(0xFFFFFFFF);
+        tp.setTypeface(Ui.REGULAR);
+        tp.setTextSize(px(13));
+        tp.setFontFeatureSettings("tnum");
     }
 
     void set(String temp, String clock) {
@@ -287,14 +284,210 @@ final class StatusView extends View {
         float w = getWidth(), h = getHeight();
         float base = h / 2 - (tp.ascent() + tp.descent()) / 2;
         tp.setTextAlign(Paint.Align.RIGHT);
-        tp.setAlpha(255);
+        tp.setColor(0xCCFFFFFF);
         c.drawText(clock, w, base, tp);
         if (temp != null) {
-            float x = w - tp.measureText(clock) - px(18);
-            tp.setAlpha(204);
+            float x = w - tp.measureText(clock) - px(14);
             c.drawText(temp, x, base, tp);
             float tw = tp.measureText(temp);
-            Icons.draw(c, Icons.SUN, x - tw - px(6) - px(9), h / 2, px(18), 0xCCFFFFFF);
+            Icons.draw(c, Icons.SUN, x - tw - px(5) - px(7), h / 2, px(14), 0xCCFFFFFF);
         }
+    }
+}
+
+/** Fondo "hero": arte de la app (bitmap pequeño estirado = desenfoque barato) bajo un scrim. */
+final class HeroView extends View {
+    private static final float MAX = 0.72f;
+    private Bitmap cur, old;
+    private float a, oldA, curK = 1f, oldK = 1f;
+    private ValueAnimator anim;
+    private final Paint p = new Paint(Paint.FILTER_BITMAP_FLAG);
+    private final Paint scrim = new Paint(), left = new Paint();
+    private final RectF dst = new RectF();
+
+    HeroView(Context c) {
+        super(c);
+    }
+
+    @Override
+    protected void onSizeChanged(int w, int h, int ow, int oh) {
+        scrim.setShader(new LinearGradient(0, 0, 0, h,
+                new int[]{0xA6050C1C, 0x59050C1C, 0xC7050C1C, 0xEB020610},
+                new float[]{0f, 0.35f, 0.70f, 1f}, Shader.TileMode.CLAMP));
+        left.setShader(new LinearGradient(0, 0, px(347), 0, 0x40000000, 0x00000000, Shader.TileMode.CLAMP));
+    }
+
+    /** k: factor de opacidad del arte (menor para imágenes muy claras). */
+    void setArt(Bitmap b, float k) {
+        if (b == cur) return;
+        if (anim != null) anim.cancel();
+        old = cur;
+        oldK = curK;
+        curK = k;
+        final float oa = old == null ? 0 : a;
+        cur = b;
+        oldA = oa;
+        a = 0;
+        anim = ValueAnimator.ofFloat(0f, 1f);
+        anim.setDuration(350);
+        anim.setInterpolator(Ui.CAM);
+        anim.addUpdateListener(va -> {
+            float f = (float) va.getAnimatedValue();
+            a = cur != null ? f : 0f;
+            oldA = oa * (1f - f);
+            if (f >= 1f) old = null;
+            invalidate();
+        });
+        anim.start();
+    }
+
+    @Override
+    protected void onDraw(Canvas c) {
+        float w = getWidth(), h = getHeight();
+        dst.set(0, 0, w, h);
+        float total = 0;
+        if (old != null && oldA > 0.001f) {
+            p.setAlpha((int) (oldA * MAX * oldK * 255));
+            c.drawBitmap(old, null, dst, p);
+            total = Math.max(total, oldA);
+        }
+        if (cur != null && a > 0.001f) {
+            p.setAlpha((int) (a * MAX * curK * 255));
+            c.drawBitmap(cur, null, dst, p);
+            total = Math.max(total, a);
+        }
+        if (total > 0.001f) {
+            scrim.setAlpha((int) (total * 255));
+            left.setAlpha((int) (total * 255));
+            c.drawRect(dst, scrim);
+            c.drawRect(0, 0, px(347), h, left);
+        }
+    }
+}
+
+/**
+ * Anillo de foco reutilizable: trazo interior de 2 px + resplandor (blanco + #4DA6FF) que "respira"
+ * + sombra. El resplandor y la sombra se pre-renderizan una vez por forma en un bitmap pequeño.
+ */
+final class FocusRing extends View {
+    private static final class Art {
+        Bitmap shadow, glow;
+        float w, h, r;
+    }
+
+    private final HashMap<String, Art> cache = new HashMap<>();
+    private final Paint bmp = new Paint(Paint.FILTER_BITMAP_FLAG);
+    private final Paint line = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final RectF rect = new RectF();
+    private final int pad = px(52);
+    private Art art;
+    private float x, y;
+    private float breathe = 0.575f;
+    private boolean show;
+    private ValueAnimator move, breath;
+
+    FocusRing(Context c) {
+        super(c);
+        line.setStyle(Paint.Style.STROKE);
+        line.setStrokeWidth(Math.max(1.5f, px(2)));
+        line.setColor(0xFFFFFFFF);
+    }
+
+    private Art art(float w, float h, float r) {
+        String k = (int) w + "x" + (int) h + "r" + (int) r;
+        Art a = cache.get(k);
+        if (a != null) return a;
+        a = new Art();
+        a.w = w;
+        a.h = h;
+        a.r = r;
+        int bw = (int) w + 2 * pad, bh = (int) h + 2 * pad;
+        a.shadow = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888);
+        a.glow = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888);
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        Paint clear = new Paint(Paint.ANTI_ALIAS_FLAG);
+        clear.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.CLEAR));
+        RectF s = new RectF(pad, pad, pad + w, pad + h);
+        // sombra 0 12 25 rgba(0,0,0,.65)
+        Canvas c = new Canvas(a.shadow);
+        p.setColor(0xA6000000);
+        p.setMaskFilter(new BlurMaskFilter(px(25), BlurMaskFilter.Blur.NORMAL));
+        RectF sh = new RectF(s);
+        sh.offset(0, px(12));
+        c.drawRoundRect(sh, r, r, p);
+        c.drawRoundRect(s, r, r, clear);
+        // resplandor: #4DA6FF ~24 px y blanco ~12 px (proporción .30 : .55)
+        c = new Canvas(a.glow);
+        p.setColor(0x8C4DA6FF);
+        p.setMaskFilter(new BlurMaskFilter(px(24), BlurMaskFilter.Blur.NORMAL));
+        c.drawRoundRect(s, r, r, p);
+        p.setColor(0xFFFFFFFF);
+        p.setMaskFilter(new BlurMaskFilter(px(12), BlurMaskFilter.Blur.NORMAL));
+        c.drawRoundRect(s, r, r, p);
+        c.drawRoundRect(s, r, r, clear);
+        cache.put(k, a);
+        return a;
+    }
+
+    /** Mueve el anillo a un rectángulo en pantalla (px de pantalla). */
+    void setShape(float nx, float ny, float w, float h, float r, boolean animate) {
+        art = art(w, h, r);
+        show = true;
+        if (move != null) move.cancel();
+        if (!animate || x == 0 && y == 0) {
+            x = nx;
+            y = ny;
+            invalidate();
+            return;
+        }
+        final float x0 = x, y0 = y;
+        move = ValueAnimator.ofFloat(0f, 1f);
+        move.setDuration(160);
+        move.setInterpolator(Ui.CAM);
+        move.addUpdateListener(va -> {
+            float f = (float) va.getAnimatedValue();
+            x = x0 + (nx - x0) * f;
+            y = y0 + (ny - y0) * f;
+            invalidate();
+        });
+        move.start();
+    }
+
+    void hide() {
+        show = false;
+        invalidate();
+    }
+
+    void startBreath() {
+        if (breath != null) return;
+        breath = ValueAnimator.ofFloat(0f, 1f);
+        breath.setDuration(1800);
+        breath.setRepeatCount(ValueAnimator.INFINITE);
+        breath.setInterpolator(null);
+        breath.addUpdateListener(va -> {
+            float f = (float) va.getAnimatedValue();
+            breathe = 0.575f + 0.225f * (float) Math.sin(f * 6.2831853);
+            if (show) invalidate();
+        });
+        breath.start();
+    }
+
+    void stopBreath() {
+        if (breath != null) {
+            breath.cancel();
+            breath = null;
+        }
+    }
+
+    @Override
+    protected void onDraw(Canvas c) {
+        if (!show || art == null) return;
+        c.drawBitmap(art.shadow, x - pad, y - pad, bmp);
+        bmp.setAlpha((int) (breathe * 255));
+        c.drawBitmap(art.glow, x - pad, y - pad, bmp);
+        bmp.setAlpha(255);
+        float s = line.getStrokeWidth() / 2f;
+        rect.set(x + s, y + s, x + art.w - s, y + art.h - s);
+        c.drawRoundRect(rect, Math.max(0, art.r - s), Math.max(0, art.r - s), line);
     }
 }
